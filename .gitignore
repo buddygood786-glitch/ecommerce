@@ -1,0 +1,31 @@
+# Downloaded model weights and local inference binaries
+models/
+models/**/*.gguf
+models/qwen3-vl-2b-hf/
+models/qwen3-vl-2b-product-copywriting-merged/
+models/adapters/
+runtime/llama.cpp/*
+
+# Scratch server logs
+server.log
+
+# Python-generated files
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local editor and operating-system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+# Local web application files
+apps/**/node_modules/
+apps/**/dist/
+apps/**/.env
+
+# Local processes, database, caches and reports
+.run/
+node_modules/
+.env

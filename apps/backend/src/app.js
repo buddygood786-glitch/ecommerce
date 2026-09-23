@@ -1,0 +1,172 @@
+import express from 'express';
+import cors from 'cors';
+import { ObjectId } from 'mongodb';
+import { randomUUID } from 'node:crypto';
+import { generationsCollection, pingDatabase } from './db.js';
+import { generateWithModel, modelHealth, extractProduct, summarizeReviews } from './modelClient.js';
+import { cleanText, validateGrounding, validateProductInput, validateImage, categoryFields, retainSupportedExtractionFacts } from './validation.js';
+
+export function createApp(overrides = {}) {
+  const deps = { collection: generationsCollection, pingDatabase, generateWithModel, modelHealth, extractProduct, summarizeReviews, ...overrides };
+  const app = express();
+  const allowed = new Set([process.env.FRONTEND_ORIGIN || 'http://localhost:5173', 'http://127.0.0.1:5173']);
+  // Local application: reject cross-origin mutations even when the browser sends a simple request.
+  app.use((req, res, next) => {
+    if (req.headers.origin && !allowed.has(req.headers.origin)) return res.status(403).json({ error: 'Origin is not allowed' });
+    next();
+  });
+  app.use(cors({ origin: [...allowed] }));
+  app.use(express.json({ limit: '8mb' }));
+  app.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    if (['POST','PATCH'].includes(req.method) && !req.is('application/json')) return res.status(415).json({ error: 'Content-Type must be application/json' });
+    next();
+  });
+  const validate = fn => { try { return fn(); } catch (error) { throw Object.assign(error, { status: 400 }); } };
+  const idOf = id => {
+    if (!/^[a-f\d]{24}$/i.test(id)) throw Object.assign(new Error('Invalid record ID'), { status: 400 });
+    return new ObjectId(id);
+  };
+  async function recordFor(id) {
+    const record = await deps.collection().findOne({ _id: idOf(id) });
+    if (!record) throw Object.assign(new Error('Record not found'), { status: 404 });
+    return record;
+  }
+  let inferenceBusy = false;
+  async function infer(fn) {
+    if (inferenceBusy) throw Object.assign(new Error('The local model is busy. Please try again shortly.'), { status: 429 });
+    inferenceBusy = true;
+    try {
+      const model = await deps.modelHealth();
+      if (model.status !== 'ok') throw Object.assign(new Error(`Model is ${model.status}. Check the model startup configuration.`), { status: 503, code: 'model_unavailable' });
+      return await fn(model);
+    } finally { inferenceBusy = false; }
+  }
+  app.get('/api/health', async (_req, res) => {
+    const [db, model] = await Promise.all([deps.pingDatabase().catch(() => false), deps.modelHealth().catch(() => ({ status: 'offline', name: null, stage: 'unknown' }))]);
+    res.json({ service: 'promoterx', api: 'ok', mongodb: db ? 'ok' : 'error', model: model.status, modelInfo: model, ready: db && model.status === 'ok' });
+  });
+  app.post('/api/generations', async (req, res) => {
+    const product = validate(() => validateProductInput(req.body));
+    await infer(async model => {
+      const started = performance.now();
+      let generated, failure;
+      try { generated = await deps.generateWithModel(product); } catch (error) { failure = error; }
+      const doc = {
+        requestId: randomUUID(), task: 'product_copywriting', ...product,
+        promptVersion: 'product-copy-v2', rawOutput: generated?.rawOutput || failure?.attempts?.at(-1)?.rawOutput || null,
+        output: generated?.output || null, attempts: generated?.attempts || failure?.attempts || [],
+        draft: generated?.output || null, approvedOutput: null, reviewStatus: generated ? 'draft' : 'unavailable', revision: 0,
+        status: generated ? 'success' : (failure.code || 'invalid_output'), error: failure?.message || null,
+        model, latencyMs: Math.round(performance.now() - started), createdAt: new Date(), updatedAt: new Date(),
+      };
+      const saved = await deps.collection().insertOne(doc);
+      res.status(generated ? 201 : 502).json(serialize({ ...doc, _id: saved.insertedId }));
+    });
+  });
+  app.get('/api/generations', async (req, res) => {
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 20, 1), 100);
+    const query = { task: 'product_copywriting' };
+    if (req.query.before) query._id = { $lt: idOf(req.query.before) };
+    const records = await deps.collection().find(query).sort({ _id: -1 }).limit(limit).toArray();
+    res.json(records.map(serialize));
+  });
+  app.get('/api/generations/:id', async (req, res) => res.json(serialize(await recordFor(req.params.id))));
+  app.patch('/api/generations/:id', async (req, res) => {
+    const record = await recordFor(req.params.id);
+    if (record.task !== 'product_copywriting' || record.status !== 'success') throw Object.assign(new Error('This record cannot be reviewed'), { status: 409 });
+    const revision = req.body?.revision;
+    if (!Number.isInteger(revision) || revision < 0) throw Object.assign(new Error('A valid revision is required'), { status: 400 });
+    const action = req.body.action;
+    if (!['save','approve'].includes(action)) throw Object.assign(new Error('action must be save or approve'), { status: 400 });
+    const draft = validate(() => validateGrounding(record, req.body.output));
+    const changes = { draft, reviewStatus: action === 'approve' ? 'approved' : 'draft', approvedOutput: action === 'approve' ? draft : null, approvedAt: action === 'approve' ? new Date() : null, updatedAt: new Date() };
+    const updated = await deps.collection().findOneAndUpdate({ _id: record._id, revision }, { $set: changes, $inc: { revision: 1 } }, { returnDocument: 'after' });
+    if (!updated) throw Object.assign(new Error('This draft changed elsewhere. Reopen it before saving.'), { status: 409 });
+    res.json(serialize(updated));
+  });
+  app.post('/api/extractions', async (req, res) => {
+    const input = validate(() => {
+      const category = req.body?.category;
+      if (!Object.hasOwn(categoryFields, category)) throw new Error('Select a supported category');
+      const specification = cleanText(req.body.specification, 'specification', { max: 1200 });
+      const image = req.body.image ? validateImage(req.body.image) : undefined;
+      if (!specification && !image) throw new Error('Enter a specification or select an image');
+      return { category, specification, image };
+    });
+    await infer(async model => {
+      const candidate = await deps.extractProduct(input);
+      // Apply field and size checks without treating extracted values as verified facts.
+      const cleaned = validateProductInput({ category: input.category, subcategory: candidate.subcategory || input.category, audience: 'unisex', attributes: { ...candidate.attributes, color: candidate.color || candidate.attributes?.color || 'unknown' } });
+      if (cleaned.attributes.color === 'unknown') cleaned.attributes.color = null;
+      retainSupportedExtractionFacts(cleaned, input.specification);
+      res.json({ candidate: cleaned, requiresConfirmation: true, model });
+    });
+  });
+  app.post('/api/review-summaries', async (req, res) => {
+    const reviews = validate(() => {
+      if (!Array.isArray(req.body?.reviews) || req.body.reviews.length < 1 || req.body.reviews.length > 20) throw new Error('Supply 1–20 reviews');
+      return req.body.reviews.map(text => cleanText(text, 'review', { required: true, max: 600 }));
+    });
+    await infer(async model => {
+      const highlights = await deps.summarizeReviews(reviews);
+      // Independently enforce exact source attribution even if model client changes.
+      if (!highlights.length || highlights.some(item => reviews[item.index] !== item.quote)) throw Object.assign(new Error('Invalid review evidence'), { status: 502 });
+      const doc = { task: 'review_summarization', reviews, highlights, method: 'extractive', model, createdAt: new Date() };
+      const saved = await deps.collection().insertOne(doc);
+      res.status(201).json(serialize({ ...doc, _id: saved.insertedId }));
+    });
+  });
+  app.get('/api/activity', async (_req, res) => {
+    const records = await deps.collection().find({ task: { $in: ['review_summarization', 'preference_prediction'] } }).sort({ _id: -1 }).limit(20).toArray();
+    res.json(records.map(serialize));
+  });
+  app.post('/api/preferences', async (req, res) => {
+    const events = validate(() => {
+      if (!Array.isArray(req.body?.events) || !req.body.events.length || req.body.events.length > 100) throw new Error('Supply 1–100 product interactions');
+      return req.body.events.map(event => {
+        if (!['view','like','purchase'].includes(event.action)) throw new Error('Action must be view, like, or purchase');
+        return { action: event.action, product: validateProductInput(event.product) };
+      });
+    });
+    const totals = {};
+    const weights = { view: 1, like: 2, purchase: 3 };
+    for (const { action, product } of events) {
+      for (const [field, value] of Object.entries({ category: product.category, color: product.attributes.color, material: product.attributes.material, use_case: product.attributes.use_case })) {
+        if (!value) continue;
+        const normalized = value.toLowerCase();
+        totals[field] ??= Object.create(null);
+        totals[field][normalized] = (totals[field][normalized] || 0) + weights[action];
+      }
+    }
+    const preferences = Object.entries(totals).map(([field, values]) => ({ field, values: Object.entries(values).map(([value, score]) => ({ value, score })).sort((a,b) => b.score - a.score || a.value.localeCompare(b.value)) }));
+    const doc = { task: 'preference_prediction', method: 'weighted_interactions', events, preferences, createdAt: new Date() };
+    const saved = await deps.collection().insertOne(doc);
+    res.status(201).json(serialize({ ...doc, _id: saved.insertedId }));
+  });
+  app.post('/api/recommendations', async (req, res) => {
+    const profile = await recordFor(req.body?.preferencesId || '');
+    if (profile.task !== 'preference_prediction') throw Object.assign(new Error('Select a preference profile'), { status: 400 });
+    const products = await deps.collection().find({ task: 'product_copywriting', reviewStatus: 'approved' }).sort({ _id: -1 }).limit(100).toArray();
+    const recommendations = products.map(product => {
+      const reasons = [];
+      let score = 0;
+      for (const preference of profile.preferences) {
+        const value = preference.field === 'category' ? product.category : product.attributes[preference.field];
+        const match = preference.values.find(item => item.value === value?.toLowerCase());
+        if (match) { score += match.score; reasons.push({ field: preference.field, value, score: match.score }); }
+      }
+      return { id: product._id.toString(), output: product.approvedOutput, score, reasons, explanation: reasons.length ? `Matches your recorded preferences: ${reasons.map(reason => `${reason.field.replaceAll('_',' ')}: ${reason.value}`).join('; ')}.` : 'No matching preferences in the supplied interactions.' };
+    }).filter(item => item.score > 0).sort((a,b) => b.score - a.score).slice(0,10);
+    res.json({ recommendations, method: 'weighted_fact_matching', catalogCount: products.length });
+  });
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'API endpoint not found' }));
+  app.use((error, _req, res, _next) => {
+    const status = error.status || (error.name?.startsWith('Mongo') ? 503 : 500);
+    res.status(status).json({ status: status === 503 ? 'service_unavailable' : 'error', error: status >= 500 && !error.code && status !== 503 ? 'The request failed. Please try again.' : error.message });
+  });
+  return app;
+}
+function serialize(record) {
+  return { ...record, _id: record._id?.toString(), id: record._id?.toString() };
+}
