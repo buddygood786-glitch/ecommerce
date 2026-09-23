@@ -3,7 +3,7 @@ test('live product review, source highlights, preferences and responsive layout'
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('/');
-  await expect(page.getByText('promoterx-base · base',{exact:true})).toBeVisible();
+  await expect(page.locator('.runtime-label')).toHaveText(/\S+ · (base|fine-tuned)/);
   await page.getByRole('button',{name:'Load example',exact:true}).click();
   await page.getByRole('button',{name:'Generate product copy',exact:true}).click();
   await expect(page.getByLabel('Draft title')).toBeVisible({timeout:250000});

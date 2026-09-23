@@ -18,7 +18,10 @@ const apiURL = `http://127.0.0.1:${env.PORT || 3000}`;
 const modelURL = env.MODEL_BASE_URL || 'http://127.0.0.1:8080';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 function owned(info) {
-  try { return execFileSync('ps', ['-p', String(info.pid), '-o', 'command='], { encoding: 'utf8' }).includes(info.marker); } catch { return false; }
+  try {
+    if (process.platform === 'win32') return execFileSync('wmic', ['process','where',`ProcessId=${info.pid}`,'get','CommandLine'], { encoding: 'utf8' }).includes(info.marker);
+    return execFileSync('ps', ['-p', String(info.pid), '-o', 'command='], { encoding: 'utf8' }).includes(info.marker);
+  } catch { return false; }
 }
 async function json(url) { try { const response = await fetch(url, { signal: AbortSignal.timeout(1500) }); return response.ok ? await response.json() : null; } catch { return null; } }
 async function alive(url) { try { return (await fetch(url, { signal: AbortSignal.timeout(1500) })).ok; } catch { return false; } }

@@ -19,12 +19,12 @@ export function cleanText(value, field, { required = false, max = 120 } = {}) {
 export function validateProductInput(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('A JSON product object is required');
   const inputMode = body.inputMode ?? 'guided';
-  if (!['guided', 'description', 'image'].includes(inputMode)) throw new Error('Invalid input mode');
+  if (!['guided', 'description', 'image', 'photo'].includes(inputMode)) throw new Error('Invalid input mode');
   const category = cleanText(body.category, 'category', { required: true });
   if (!Object.hasOwn(categoryFields, category)) throw new Error('category must be shirt, pants, or shoe');
   const audience = cleanText(body.audience, 'audience', { required: true });
   if (!['men', 'women', 'unisex'].includes(audience)) throw new Error('audience must be men, women, or unisex');
-  const subcategory = cleanText(body.subcategory, 'subcategory', { required: true });
+  const subcategory = cleanText(body.subcategory, 'subcategory', { required: inputMode !== 'photo' });
   if (!body.attributes || typeof body.attributes !== 'object' || Array.isArray(body.attributes)) throw new Error('attributes must be an object');
   const attributes = {};
   for (const key of [...commonKeys, ...categoryFields[category]]) {
@@ -33,11 +33,14 @@ export function validateProductInput(body) {
       if (value != null && !Array.isArray(value)) throw new Error(`${key} must be a list`);
       if (value?.length > 12) throw new Error(`${key} supports at most 12 items`);
       attributes[key] = (value || []).map(item => cleanText(item, key, { required: true }));
-    } else attributes[key] = cleanText(value, key, { required: key === 'color' });
+    } else attributes[key] = cleanText(value, key, { required: key === 'color' && inputMode !== 'photo' });
   }
   const specification = cleanText(body.specification, 'specification', { max: 1200, required: inputMode === 'description' });
+  // Photo mode skips attribute confirmation: the model writes directly from the image and the
+  // result is unverified against any fact baseline, unlike every other input mode.
+  const image = inputMode === 'photo' ? validateImage(body.image) : undefined;
   // Extraction is only a suggestion: confirmed attributes are the source of truth.
-  return { inputMode, specification, category, subcategory, audience, attributes };
+  return { inputMode, specification, category, subcategory, audience, attributes, ...(image ? { image } : {}) };
 }
 export function parseJSON(raw) {
   if (typeof raw !== 'string') throw new Error('Model response must be text');
@@ -77,7 +80,7 @@ export function validateGrounding(product, candidate) {
   for (const [key, pattern] of Object.entries(fields)) {
     if (pattern.test(text) && !product.attributes?.[key] && !values.some(value => pattern.test(String(value)))) throw new Error(`Model invented the missing ${key} attribute`);
   }
-  if (/\b(fabric|made from)\b/i.test(text) && !product.attributes?.material) throw new Error('Model invented the missing material attribute');
+  if (/\b(fabric|made from)\b/i.test(text) && !product.attributes?.material && !product.attributes?.upper_material && !product.attributes?.sole_material) throw new Error('Model invented the missing material attribute');
   // Keep the principal identity in the final copy; omitted optional facts are allowed.
   const actual = new Set(tokens(text));
   const contains = fact => tokens(fact).every(token => actual.has(token) || actual.has(`${token}s`));
@@ -97,7 +100,7 @@ function validateMaterialRoles(product, text) {
   const content = normalize(text);
   for (const [field, role] of [['upper_material','upper'],['sole_material','sole']]) {
     const expected = ` ${normalize(attributes[field] || '')} `;
-    const patterns = [new RegExp(`\\b(${material}) (?:${role}s?)\\b`, 'g'), new RegExp(`\\b${role}s? (?:is |are )?(?:made (?:from|of) |in )?(${material})\\b`, 'g')];
+    const patterns = [new RegExp(`\\b(${material}) (?:${role}s?)\\b`, 'g'), new RegExp(`\\b${role}s? (?:(?:is|are) (?:made (?:from|of) )?|made (?:from|of) |in )(${material})\\b`, 'g')];
     for (const pattern of patterns) {
       for (const match of content.matchAll(pattern)) {
         if (!expected.includes(` ${match[1]} `)) throw new Error(`Copy contradicts the supplied ${field.replaceAll('_',' ')}: ${attributes[field] || 'unknown'}`);
