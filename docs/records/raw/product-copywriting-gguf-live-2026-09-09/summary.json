@@ -1,0 +1,12 @@
+{
+  "model_stage": "base",
+  "endpoint": "http://127.0.0.1:8081",
+  "test_file": "data\\product_copywriting\\test.jsonl",
+  "records": 180,
+  "format_valid_rate": 1,
+  "grounded_rate": 1,
+  "average_attribute_coverage": 0.9985119047619048,
+  "average_title_token_f1": 0.9980300424263272,
+  "average_description_token_f1": 0.988408474301013,
+  "created_at": "2026-09-09T10:44:54.271Z"
+}

@@ -8,6 +8,7 @@ runtime/llama.cpp/*
 
 # Scratch server logs
 server.log
+.runlogs/
 
 # Python-generated files
 __pycache__/
