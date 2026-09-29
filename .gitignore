@@ -30,3 +30,7 @@ apps/**/.env
 .run/
 node_modules/
 .env
+
+# Raw product photos for photo-mode training (real photos, not synthetic data)
+data/product_copywriting_photos/raw/*
+!data/product_copywriting_photos/raw/README.md

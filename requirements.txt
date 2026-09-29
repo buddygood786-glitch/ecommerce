@@ -6,3 +6,7 @@ peft>=0.14.0
 accelerate>=1.2.0
 bitsandbytes>=0.45.0
 safetensors>=0.5.0
+
+# Photo-mode (vision) LoRA training only
+qwen-vl-utils>=0.0.14
+Pillow>=11.0.0
