@@ -112,3 +112,13 @@ fixed list of inference-prone words absent from the source reviews).
 Final acceptance still needs a manual audit against the frozen
 200-case test set, exactly as Phase 1 did, before any adapter is
 marked `ready` in `src/promoterx/adapters/configs/review_summarization.json`.
+
+`data/review_summarization/real_review_spotcheck.jsonl` (18 records, 6
+per category, `training_allowed:false`) is a separate, hand-written
+check using natural review phrasing instead of the template-assembled
+clause banks above — addressing `CURRENT_STATUS.md`'s note that the
+templated synthetic set alone "limits claims about real-world review
+performance." It deliberately includes multi-reviewer disagreement,
+single-review minimal cases, and casual phrasing the template banks
+don't produce. Run it through the same evaluation script before
+accepting a checkpoint, alongside the frozen 200-case test.
