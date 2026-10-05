@@ -86,7 +86,7 @@ CLAUSES: dict[str, list[dict]] = {
     ],
 }
 
-NOUNS = {"shirt": "shirt", "pants": "pants", "shoe": "shoes"}
+NOUNS = {"shirt": "shirt", "pants": "pair of pants", "shoe": "pair of shoes"}
 GROUP_SIZES = [2, 2, 3, 3, 4]  # weighted toward 2-3 clauses, some 4
 
 
