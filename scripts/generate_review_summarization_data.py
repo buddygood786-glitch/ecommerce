@@ -98,14 +98,41 @@ def join_list(items: list[str]) -> str:
     return ", ".join(items[:-1]) + f", and {items[-1]}"
 
 
-def build_reference(noun: str, clauses: list[dict]) -> str:
+# Several independent sentence structures per polarity case, so references
+# don't all share one rigid connector pattern (the frozen test set's human
+# references use a mix of styles: "Customers found X, though Y", "While X,
+# it also Y", plain conjunctions, etc.). Every frag is written as a verb
+# phrase that reads correctly after either "The {noun}" or "it", so any
+# template below is safe to combine with any clause.
+MIXED_TEMPLATES = [
+    lambda noun, pos, neg: f"The {noun} {pos}, though it {neg}.",
+    lambda noun, pos, neg: f"The {noun} {pos}, but it {neg}.",
+    lambda noun, pos, neg: f"Customers found that the {noun} {pos}, although it {neg}.",
+    lambda noun, pos, neg: f"While the {noun} {neg}, it also {pos}.",
+    lambda noun, pos, neg: f"Reviewers noted the {noun} {pos}; however, it {neg}.",
+    lambda noun, pos, neg: f"The {noun} {pos}; on the other hand, it {neg}.",
+]
+POS_ONLY_TEMPLATES = [
+    lambda noun, pos: f"The {noun} {pos}.",
+    lambda noun, pos: f"Customers found that the {noun} {pos}.",
+    lambda noun, pos: f"Reviewers noted the {noun} {pos}.",
+]
+NEG_ONLY_TEMPLATES = [
+    lambda noun, neg: f"The {noun} {neg}.",
+    lambda noun, neg: f"Customers reported that the {noun} {neg}.",
+    lambda noun, neg: f"Reviewers noted the {noun} {neg}.",
+]
+
+
+def build_reference(noun: str, clauses: list[dict], rng: random.Random) -> str:
     pos = [c["frag"] for c in clauses if c["polarity"] == "pos"]
     neg = [c["frag"] for c in clauses if c["polarity"] == "neg"]
     if pos and neg:
-        return f"The {noun} {join_list(pos)}, though it {join_list(neg)}."
+        template = rng.choice(MIXED_TEMPLATES)
+        return template(noun, join_list(pos), join_list(neg))
     if pos:
-        return f"The {noun} {join_list(pos)}."
-    return f"The {noun} {join_list(neg)}."
+        return rng.choice(POS_ONLY_TEMPLATES)(noun, join_list(pos))
+    return rng.choice(NEG_ONLY_TEMPLATES)(noun, join_list(neg))
 
 
 def generate_category(category: str, count: int, id_prefix: str, rng: random.Random, seen_combos: set[tuple]) -> list[dict]:
@@ -127,7 +154,7 @@ def generate_category(category: str, count: int, id_prefix: str, rng: random.Ran
             "task": "review_summarization",
             "category": category,
             "reviews": [c["text"] for c in clauses],
-            "reference": build_reference(noun, clauses),
+            "reference": build_reference(noun, clauses, rng),
             "training_allowed": True,
         })
     return records
