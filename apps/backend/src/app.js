@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { generationsCollection, pingDatabase } from './db.js';
 import { generateWithModel, generateFromImage, modelHealth, extractProduct, summarizeReviews } from './modelClient.js';
 import { cleanText, validateGrounding, validateCopy, validateProductInput, validateImage, categoryFields, retainSupportedExtractionFacts } from './validation.js';
+import { installAuth } from './auth.js';
 
 export function createApp(overrides = {}) {
   const deps = { collection: generationsCollection, pingDatabase, generateWithModel, generateFromImage, modelHealth, extractProduct, summarizeReviews, ...overrides };
@@ -15,13 +16,14 @@ export function createApp(overrides = {}) {
     if (req.headers.origin && !allowed.has(req.headers.origin)) return res.status(403).json({ error: 'Origin is not allowed' });
     next();
   });
-  app.use(cors({ origin: [...allowed] }));
+  app.use(cors({ origin: [...allowed], credentials: true }));
   app.use(express.json({ limit: '8mb' }));
   app.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
     if (['POST','PATCH'].includes(req.method) && !req.is('application/json')) return res.status(415).json({ error: 'Content-Type must be application/json' });
     next();
   });
+  installAuth(app, process.env.APP_PASSWORD);
   const validate = fn => { try { return fn(); } catch (error) { throw Object.assign(error, { status: 400 }); } };
   const idOf = id => {
     if (!/^[a-f\d]{24}$/i.test(id)) throw Object.assign(new Error('Invalid record ID'), { status: 400 });

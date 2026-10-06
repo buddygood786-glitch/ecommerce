@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { generateCopy, getHealth, listGenerations, getGeneration, saveCopy, extractFacts, summarize, predictPreferences, recommend, getActivity } from './api.js';
+import { generateCopy, getHealth, listGenerations, getGeneration, saveCopy, extractFacts, summarize, predictPreferences, recommend, getActivity, login, logout } from './api.js';
 
 const empty = { category: 'shirt', subcategory: '', audience: 'unisex', color: '', material: '', fit: '', pattern: '', closure: '', use_case: '', sleeve: '', collar: '', rise: '', length: '', waistband: '', pockets: '', upper_material: '', sole_material: '', toe_shape: '', heel_type: '', features: '' };
 const example = { ...empty, subcategory: 'formal shirt', audience: 'men', color: 'navy blue', material: 'cotton', fit: 'regular', pattern: 'solid', closure: 'button', use_case: 'office', sleeve: 'long sleeve', collar: 'spread collar' };
@@ -34,6 +34,10 @@ export default function App() {
   const [action, setAction] = useState('like');
   const [profile, setProfile] = useState(null);
   const [recommendations, setRecommendations] = useState(null);
+  const [authed, setAuthed] = useState(null);
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
 
   async function refresh() {
     const [healthResult, historyResult] = await Promise.allSettled([getHealth(), listGenerations()]);
@@ -43,12 +47,28 @@ export default function App() {
     else setError(historyResult.reason.message);
   }
   useEffect(() => {
-    refresh();
-    getActivity().then(records => {
-      setReviewResult(records.find(item => item.task === 'review_summarization') || null);
-      setProfile(records.find(item => item.task === 'preference_prediction') || null);
-    }).catch(() => {});
+    getHealth().then(result => {
+      setAuthed(true);
+      setHealth(result);
+      listGenerations().then(items => { setHistory(items); setHasMore(items.length === 20); }).catch(failure => setError(failure.message));
+      getActivity().then(records => {
+        setReviewResult(records.find(item => item.task === 'review_summarization') || null);
+        setProfile(records.find(item => item.task === 'preference_prediction') || null);
+      }).catch(() => {});
+    }).catch(failure => {
+      if (failure.status === 401) { setAuthed(false); return; }
+      setAuthed(true);
+      setHealth({ api: 'offline', mongodb: 'unknown', model: 'unknown' });
+    });
   }, []);
+  async function handleLogin(event) {
+    event.preventDefault();
+    setLoginBusy(true); setLoginError('');
+    try { await login(loginPassword); setLoginPassword(''); setAuthed(true); await refresh(); }
+    catch (failure) { setLoginError(failure.message); }
+    finally { setLoginBusy(false); }
+  }
+  function handleLogout() { logout().catch(() => {}).finally(() => setAuthed(false)); }
   async function run(name, fn) {
     setBusy(name); setError(''); setNotice('');
     try { await fn(); } catch (failure) { setError(failure.message); }
@@ -99,9 +119,18 @@ export default function App() {
   }
   const ready = !busy && health.ready;
   const changed = result && JSON.stringify(draft) !== JSON.stringify(result.draft);
+  if (authed === null) return null;
+  if (authed === false) return <main className="login-screen">
+    <form className="panel form-panel login-panel" onSubmit={handleLogin}>
+      <Heading step="" title="Sign in"/>
+      <Field label="Password"><input type="password" autoFocus value={loginPassword} onChange={event => setLoginPassword(event.target.value)} required/></Field>
+      {loginError && <div className="error-card" role="alert">{loginError}</div>}
+      <div className="actions"><button className="primary" disabled={loginBusy || !loginPassword}>Sign in</button></div>
+    </form>
+  </main>;
   return <main>
     <header className="topbar"><div><span className="eyebrow">LOCAL PRODUCT CONTENT WORKSPACE</span><h1>Promoter<span>X</span> Product Studio</h1><p>Create factual copy, review customer feedback, and explain product matches.</p></div><div className="health"><Status name="API" value={health.api}/><Status name="MongoDB" value={health.mongodb}/><Status name="Model" value={health.model}/></div></header>
-    <div className="toolbar"><nav aria-label="Workspace"><button className={tab === 'studio' ? 'active' : ''} onClick={() => setTab('studio')}>Product studio</button><button className={tab === 'reviews' ? 'active' : ''} onClick={() => setTab('reviews')}>Review highlights</button><button className={tab === 'preferences' ? 'active' : ''} onClick={() => setTab('preferences')}>Preferences & matches</button></nav><span className="runtime-label">{health.modelInfo?.name || 'Model not connected'} · {health.modelInfo?.stage || 'unknown'}</span></div>
+    <div className="toolbar"><nav aria-label="Workspace"><button className={tab === 'studio' ? 'active' : ''} onClick={() => setTab('studio')}>Product studio</button><button className={tab === 'reviews' ? 'active' : ''} onClick={() => setTab('reviews')}>Review highlights</button><button className={tab === 'preferences' ? 'active' : ''} onClick={() => setTab('preferences')}>Preferences & matches</button></nav><span className="runtime-label">{health.modelInfo?.name || 'Model not connected'} · {health.modelInfo?.stage || 'unknown'}</span><button className="text-button" onClick={handleLogout}>Sign out</button></div>
     {error && <div className="error-card global-message" role="alert">{error}</div>}
     {notice && <div className="notice global-message" role="status">{notice}</div>}
     {busy && <div className="notice global-message" role="status">{busy}…</div>}
@@ -134,5 +163,5 @@ export default function App() {
   </main>;
 }
 function Field({ label: text, required, children }) { return <label className="field"><span>{text}{required && <b>*</b>}</span>{children}</label>; }
-function Heading({ step, title }) { return <div className="section-heading"><div><span className="step">{step}</span><h2>{title}</h2></div></div>; }
+function Heading({ step, title }) { return <div className="section-heading"><div>{step && <span className="step">{step}</span>}<h2>{title}</h2></div></div>; }
 function Status({ name, value }) { return <div className="status"><i className={value === 'ok' ? 'online' : ''}/><span>{name}<small>{value}</small></span></div>; }
