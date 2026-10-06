@@ -1,0 +1,9 @@
+{
+  "adapter": "models/adapters/review_summarization/checkpoint-90",
+  "data": "data/review_summarization/real_review_spotcheck.jsonl",
+  "records": 18,
+  "average_rouge_l": 0.5080847584477644,
+  "grounded_rate": 1.0,
+  "off_category_count": 0,
+  "invented_inference_word_count": 0
+}

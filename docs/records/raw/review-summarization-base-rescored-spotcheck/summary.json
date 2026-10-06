@@ -1,0 +1,9 @@
+{
+  "adapter": "base",
+  "data": "data/review_summarization/real_review_spotcheck.jsonl",
+  "records": 18,
+  "average_rouge_l": 0.5132539444614693,
+  "grounded_rate": 1.0,
+  "off_category_count": 0,
+  "invented_inference_word_count": 0
+}

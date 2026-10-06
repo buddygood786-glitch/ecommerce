@@ -21,15 +21,26 @@ class AdapterRegistryTests(unittest.TestCase):
         self.assertEqual(len(adapters), 4)
         self.assertEqual({adapter.task for adapter in adapters}, set(Task))
 
-    def test_each_adapter_has_a_config_but_no_fake_weights(self) -> None:
+    def test_each_adapter_has_a_config(self) -> None:
         for adapter in list_adapters():
             self.assertTrue(adapter.config_path.is_file())
+
+    def test_still_planned_adapters_have_no_fake_weights(self) -> None:
+        still_planned = {Task.PRODUCT_COPYWRITING, Task.PREFERENCE_PREDICTION, Task.RECOMMENDATION_EXPLANATION}
+        for task in still_planned:
+            adapter = get_adapter(task)
             self.assertIsNone(adapter.weights_path)
             self.assertFalse(adapter.is_ready)
 
+    def test_review_summarization_is_trained_and_ready(self) -> None:
+        adapter = get_adapter(Task.REVIEW_SUMMARIZATION)
+        self.assertIsNotNone(adapter.weights_path)
+        self.assertTrue(adapter.is_ready)
+        route_task(Task.REVIEW_SUMMARIZATION)  # must not raise
+
     def test_untrained_adapter_cannot_be_activated(self) -> None:
         with self.assertRaises(AdapterNotReadyError):
-            route_task(Task.REVIEW_SUMMARIZATION)
+            route_task(Task.PREFERENCE_PREDICTION)
 
     def test_router_can_inspect_planned_adapter(self) -> None:
         adapter = route_task("product_copywriting", require_ready=False)
