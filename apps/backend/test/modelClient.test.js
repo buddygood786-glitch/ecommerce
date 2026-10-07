@@ -25,9 +25,15 @@ test('detects model identity mismatch', async t => {
   t.mock.method(globalThis,'fetch',async url => new Response(JSON.stringify(url.endsWith('/health') ? {status:'ok'} : {data:[{id:'different-model'}]})));
   assert.equal((await modelHealth()).status,'mismatch');
 });
-test('review highlights are exact indexed quotes, invalid indices are rejected', async t => {
-  t.mock.method(globalThis,'fetch',async () => response('{"indices":[1]}'));
-  assert.deepEqual(await summarizeReviews(['first review','second review']),[{index:1,quote:'second review'}]);
-  globalThis.fetch = async () => response('{"indices":[9]}');
-  await assert.rejects(summarizeReviews(['first review']),/Invalid review/);
+test('review summary returns the generated sentence', async t => {
+  t.mock.method(globalThis,'fetch',async () => response('The shirt feels soft, though it runs small.'));
+  assert.deepEqual(await summarizeReviews('shirt',['feels soft','runs small']),{summary:'The shirt feels soft, though it runs small.'});
+});
+test('review summary rejects an empty response', async t => {
+  t.mock.method(globalThis,'fetch',async () => response('   '));
+  await assert.rejects(summarizeReviews('shirt',['feels soft']),error => error.code === 'invalid_output');
+});
+test('review summary surfaces model_unavailable on a non-ok response', async t => {
+  t.mock.method(globalThis,'fetch',async () => new Response('', {status:503}));
+  await assert.rejects(summarizeReviews('shirt',['feels soft']),error => error.code === 'model_unavailable');
 });

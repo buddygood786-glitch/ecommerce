@@ -16,6 +16,7 @@ if (!existsSync(envFile)) copyFileSync(`${envFile}.example`, envFile);
 const env = { ...process.env, ...parseEnv(readFileSync(envFile, 'utf8')) };
 const apiURL = `http://127.0.0.1:${env.PORT || 3000}`;
 const modelURL = env.MODEL_BASE_URL || 'http://127.0.0.1:8080';
+const reviewModelURL = env.REVIEW_MODEL_BASE_URL || 'http://127.0.0.1:8082';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 function owned(info) {
   try {
@@ -45,7 +46,7 @@ async function waitReady(name, check, max = 60) {
   throw new Error(`${name} did not become ready. Read .run/${name}.log`);
 }
 async function down() {
-  for (const name of ['frontend','backend','model','mongodb']) {
+  for (const name of ['frontend','backend','model','review-model','mongodb']) {
     const info = state[name];
     if (info && owned(info)) {
       process.kill(info.pid, 'SIGTERM');
@@ -81,6 +82,19 @@ async function up() {
   if (existingModel && existingModel.data?.[0]?.id !== env.MODEL_NAME) throw new Error('A different model already uses MODEL_BASE_URL. Stop it or choose another port.');
   if (!existingModel) start('model', binary, ['--model',modelFile,'--mmproj',projector,'--alias',env.MODEL_NAME || 'promoterx-base','--host','127.0.0.1','--port',new URL(modelURL).port || '8080','--image-min-tokens','1024','--ctx-size','8192','--parallel','1','--threads','4','--n-gpu-layers','99'], root, modelFile);
   await waitReady('model', () => alive(`${modelURL}/health`), 180);
+  // Optional: the review_summarization adapter is a separate GGUF, run on CPU
+  // (not GPU) specifically so it doesn't contend with the main model for this
+  // machine's limited VRAM. Not every checkout will have trained/converted
+  // it, so skip quietly rather than failing the whole stack when it's absent.
+  const reviewModelFile = resolve(root, env.REVIEW_MODEL_FILE || 'models/review-summarization-gguf/review-summarization-Q4_K_M.gguf');
+  if (existsSync(reviewModelFile)) {
+    const existingReviewModel = await json(`${reviewModelURL}/v1/models`);
+    if (existingReviewModel && existingReviewModel.data?.[0]?.id !== (env.REVIEW_MODEL_NAME || 'promoterx-review-summarization')) throw new Error('A different model already uses REVIEW_MODEL_BASE_URL. Stop it or choose another port.');
+    if (!existingReviewModel) start('review-model', binary, ['--model',reviewModelFile,'--alias',env.REVIEW_MODEL_NAME || 'promoterx-review-summarization','--host','127.0.0.1','--port',new URL(reviewModelURL).port || '8082','--ctx-size','4096','--parallel','1','--threads','4','--n-gpu-layers','0'], root, reviewModelFile);
+    await waitReady('review-model', () => alive(`${reviewModelURL}/health`), 180);
+  } else {
+    console.log(`Review-summarization model not found at ${reviewModelFile} — skipping. That feature will report unavailable until it's trained and converted.`);
+  }
   const backend = resolve(root,'apps/backend/src/server.js');
   const existingAPI = await json(`${apiURL}/api/health`);
   if (existingAPI && existingAPI.service !== 'promoterx') throw new Error('Another API uses the configured port. Change PORT first.');

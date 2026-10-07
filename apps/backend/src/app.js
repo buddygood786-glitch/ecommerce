@@ -3,12 +3,12 @@ import cors from 'cors';
 import { ObjectId } from 'mongodb';
 import { randomUUID } from 'node:crypto';
 import { generationsCollection, pingDatabase } from './db.js';
-import { generateWithModel, generateFromImage, modelHealth, extractProduct, summarizeReviews } from './modelClient.js';
+import { generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews } from './modelClient.js';
 import { cleanText, validateGrounding, validateCopy, validateProductInput, validateImage, categoryFields, retainSupportedExtractionFacts } from './validation.js';
 import { installAuth } from './auth.js';
 
 export function createApp(overrides = {}) {
-  const deps = { collection: generationsCollection, pingDatabase, generateWithModel, generateFromImage, modelHealth, extractProduct, summarizeReviews, ...overrides };
+  const deps = { collection: generationsCollection, pingDatabase, generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, ...overrides };
   const app = express();
   const allowed = new Set([process.env.FRONTEND_ORIGIN || 'http://localhost:5173', 'http://127.0.0.1:5173']);
   // Local application: reject cross-origin mutations even when the browser sends a simple request.
@@ -45,8 +45,8 @@ export function createApp(overrides = {}) {
     } finally { inferenceBusy = false; }
   }
   app.get('/api/health', async (_req, res) => {
-    const [db, model] = await Promise.all([deps.pingDatabase().catch(() => false), deps.modelHealth().catch(() => ({ status: 'offline', name: null, stage: 'unknown' }))]);
-    res.json({ service: 'promoterx', api: 'ok', mongodb: db ? 'ok' : 'error', model: model.status, modelInfo: model, ready: db && model.status === 'ok' });
+    const [db, model, reviewModel] = await Promise.all([deps.pingDatabase().catch(() => false), deps.modelHealth().catch(() => ({ status: 'offline', name: null, stage: 'unknown' })), deps.reviewModelHealth().catch(() => ({ status: 'offline' }))]);
+    res.json({ service: 'promoterx', api: 'ok', mongodb: db ? 'ok' : 'error', model: model.status, modelInfo: model, reviewModel: reviewModel.status, ready: db && model.status === 'ok' });
   });
   app.post('/api/generations', async (req, res) => {
     const product = validate(() => validateProductInput(req.body));
@@ -111,18 +111,18 @@ export function createApp(overrides = {}) {
     });
   });
   app.post('/api/review-summaries', async (req, res) => {
-    const reviews = validate(() => {
+    const { category, reviews } = validate(() => {
+      const category = cleanText(req.body?.category, 'category', { required: true });
+      if (!Object.hasOwn(categoryFields, category)) throw new Error('category must be shirt, pants, or shoe');
       if (!Array.isArray(req.body?.reviews) || req.body.reviews.length < 1 || req.body.reviews.length > 20) throw new Error('Supply 1–20 reviews');
-      return req.body.reviews.map(text => cleanText(text, 'review', { required: true, max: 600 }));
+      return { category, reviews: req.body.reviews.map(text => cleanText(text, 'review', { required: true, max: 600 })) };
     });
-    await infer(async model => {
-      const highlights = await deps.summarizeReviews(reviews);
-      // Independently enforce exact source attribution even if model client changes.
-      if (!highlights.length || highlights.some(item => reviews[item.index] !== item.quote)) throw Object.assign(new Error('Invalid review evidence'), { status: 502 });
-      const doc = { task: 'review_summarization', reviews, highlights, method: 'extractive', model, createdAt: new Date() };
-      const saved = await deps.collection().insertOne(doc);
-      res.status(201).json(serialize({ ...doc, _id: saved.insertedId }));
-    });
+    const model = await deps.reviewModelHealth();
+    if (model.status !== 'ok') throw Object.assign(new Error('The review-summarization model is unavailable. Start it with npm run dev:up.'), { status: 503, code: 'model_unavailable' });
+    const { summary } = await deps.summarizeReviews(category, reviews);
+    const doc = { task: 'review_summarization', category, reviews, summary, method: 'generative', model, createdAt: new Date() };
+    const saved = await deps.collection().insertOne(doc);
+    res.status(201).json(serialize({ ...doc, _id: saved.insertedId }));
   });
   app.get('/api/activity', async (_req, res) => {
     const records = await deps.collection().find({ task: { $in: ['review_summarization', 'preference_prediction'] } }).sort({ _id: -1 }).limit(20).toArray();

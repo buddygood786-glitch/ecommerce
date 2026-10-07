@@ -19,7 +19,7 @@ export const getGeneration = id => request(`/api/generations/${id}`);
 export const generateCopy = payload => send('/api/generations', payload);
 export const saveCopy = (id, payload) => send(`/api/generations/${id}`, payload, 'PATCH');
 export const extractFacts = payload => send('/api/extractions', payload);
-export const summarize = reviews => send('/api/review-summaries', { reviews });
+export const summarize = (category, reviews) => send('/api/review-summaries', { category, reviews });
 export const predictPreferences = events => send('/api/preferences', { events });
 export const recommend = preferencesId => send('/api/recommendations', { preferencesId });
 export const getActivity = () => request('/api/activity');

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-test('live product review, source highlights, preferences and responsive layout', async ({ page }) => {
+test('live product review, generated review summary, preferences and responsive layout', async ({ page }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('/');
