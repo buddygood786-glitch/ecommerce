@@ -4,3 +4,4 @@ fieldset{border:0;padding:0;margin:0;min-width:0}textarea{font:inherit;resize:ve
 
 .grid>.field{margin-top:0}.table-wrap table{min-width:680px}.result-card textarea{line-height:1.5}
 .login-screen{display:grid;min-height:70vh;place-items:center}.login-panel{width:min(360px,100%)}
+.grounding-preview{background:#f3f7f3;border:1px solid #dce5dc;border-radius:12px;padding:14px 16px;margin-top:4px}.grounding-preview .grounding-label{display:block;font-size:10px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#65806e;margin-bottom:8px}.grounding-preview p{margin:6px 0;line-height:1.6;color:#435047}.grounding-preview mark{background:#d7f0e0;color:#173a29;border-radius:4px;padding:0 2px;font-weight:600}
