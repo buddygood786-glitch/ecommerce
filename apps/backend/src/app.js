@@ -3,12 +3,12 @@ import cors from 'cors';
 import { ObjectId } from 'mongodb';
 import { randomUUID } from 'node:crypto';
 import { generationsCollection, pingDatabase } from './db.js';
-import { generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews } from './modelClient.js';
+import { generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, countReviewBatches, REVIEW_BATCH_SIZE } from './modelClient.js';
 import { cleanText, validateGrounding, validateCopy, validateProductInput, validateImage, categoryFields, retainSupportedExtractionFacts } from './validation.js';
 import { installAuth } from './auth.js';
 
 export function createApp(overrides = {}) {
-  const deps = { collection: generationsCollection, pingDatabase, generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, ...overrides };
+  const deps = { collection: generationsCollection, pingDatabase, generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, ...overrides };
   const app = express();
   const allowed = new Set([process.env.FRONTEND_ORIGIN || 'http://localhost:5173', 'http://127.0.0.1:5173']);
   // Local application: reject cross-origin mutations even when the browser sends a simple request.
@@ -44,6 +44,11 @@ export function createApp(overrides = {}) {
       return await fn(model);
     } finally { inferenceBusy = false; }
   }
+  // In-memory only: bulk summarization is a local, single-user, in-process
+  // job, not a durable queue. Jobs disappear on server restart, which is
+  // fine for this app's scope.
+  const bulkJobs = new Map();
+  let bulkJobRunning = false;
   app.get('/api/health', async (_req, res) => {
     const [db, model, reviewModel] = await Promise.all([deps.pingDatabase().catch(() => false), deps.modelHealth().catch(() => ({ status: 'offline', name: null, stage: 'unknown' })), deps.reviewModelHealth().catch(() => ({ status: 'offline' }))]);
     res.json({ service: 'promoterx', api: 'ok', mongodb: db ? 'ok' : 'error', model: model.status, modelInfo: model, reviewModel: reviewModel.status, ready: db && model.status === 'ok' });
@@ -114,13 +119,15 @@ export function createApp(overrides = {}) {
     const { category, reviews } = validate(() => {
       const category = cleanText(req.body?.category, 'category', { required: true });
       if (!Object.hasOwn(categoryFields, category)) throw new Error('category must be shirt, pants, or shoe');
-      // Capped at 6, not 20: training only ever used groups of 2-4
-      // (scripts/generate_review_summarization_data.py's GROUP_SIZES), but
-      // manual testing (with max_tokens scaled to input size, see
-      // modelClient.js) found output stays clean through 6. Past that it
-      // degrades gradually — dropped facts, then sentiment misattribution —
-      // not a hard cliff, but not worth exposing past the verified point.
-      if (!Array.isArray(req.body?.reviews) || req.body.reviews.length < 1 || req.body.reviews.length > 6) throw new Error('Supply 1–6 reviews. Past that this model starts dropping or misreading points.');
+      // Capped at REVIEW_BATCH_SIZE, not 20: training only ever used groups
+      // of 2-4 (scripts/generate_review_summarization_data.py's
+      // GROUP_SIZES), but manual testing (with max_tokens scaled to input
+      // size, see modelClient.js) found output stays clean through 6. Past
+      // that it degrades gradually — dropped facts, then sentiment
+      // misattribution — not a hard cliff, but not worth exposing past the
+      // verified point in a single call. Use /api/review-summaries/bulk for
+      // larger review sets.
+      if (!Array.isArray(req.body?.reviews) || req.body.reviews.length < 1 || req.body.reviews.length > REVIEW_BATCH_SIZE) throw new Error(`Supply 1–${REVIEW_BATCH_SIZE} reviews. Past that this model starts dropping or misreading points — use bulk summarization instead for more.`);
       return { category, reviews: req.body.reviews.map(text => cleanText(text, 'review', { required: true, max: 600 })) };
     });
     const model = await deps.reviewModelHealth();
@@ -129,6 +136,43 @@ export function createApp(overrides = {}) {
     const doc = { task: 'review_summarization', category, reviews, summary, method: 'generative', model, createdAt: new Date() };
     const saved = await deps.collection().insertOne(doc);
     res.status(201).json(serialize({ ...doc, _id: saved.insertedId }));
+  });
+  // Large review sets (more than REVIEW_BATCH_SIZE) can't go through one
+  // model call -- see /api/review-summaries above. This chunks into
+  // REVIEW_BATCH_SIZE-sized groups, summarizes each, then recursively
+  // re-summarizes the results until one summary is left. Dozens of
+  // sequential model calls take minutes, not seconds, so this runs as a
+  // background job the client polls rather than one long blocking request.
+  app.post('/api/review-summaries/bulk', async (req, res) => {
+    const { category, reviews } = validate(() => {
+      const category = cleanText(req.body?.category, 'category', { required: true });
+      if (!Object.hasOwn(categoryFields, category)) throw new Error('category must be shirt, pants, or shoe');
+      if (!Array.isArray(req.body?.reviews) || req.body.reviews.length < 1 || req.body.reviews.length > 500) throw new Error('Supply 1–500 reviews');
+      return { category, reviews: req.body.reviews.map(text => cleanText(text, 'review', { required: true, max: 600 })) };
+    });
+    const model = await deps.reviewModelHealth();
+    if (model.status !== 'ok') throw Object.assign(new Error('The review-summarization model is unavailable. Start it with npm run dev:up.'), { status: 503, code: 'model_unavailable' });
+    if (bulkJobRunning) throw Object.assign(new Error('A bulk summary is already running. Wait for it to finish before starting another.'), { status: 429 });
+    bulkJobRunning = true;
+    const jobId = randomUUID();
+    const totalBatches = countReviewBatches(reviews.length);
+    const job = { status: 'running', reviewCount: reviews.length, totalBatches, completedBatches: 0, currentLevel: 0, result: null, error: null, createdAt: new Date() };
+    bulkJobs.set(jobId, job);
+    deps.summarizeManyReviews(category, reviews, progress => { job.completedBatches++; job.currentLevel = progress.level; })
+      .then(async result => {
+        job.status = 'done';
+        const doc = { task: 'review_summarization', category, reviews, summary: result.summary, levels: result.levels, method: 'generative_bulk', model, createdAt: new Date() };
+        const saved = await deps.collection().insertOne(doc);
+        job.result = serialize({ ...doc, _id: saved.insertedId });
+      })
+      .catch(error => { job.status = 'error'; job.error = error.message; })
+      .finally(() => { bulkJobRunning = false; });
+    res.status(202).json({ jobId, totalBatches });
+  });
+  app.get('/api/review-summaries/bulk/:jobId', async (req, res) => {
+    const job = bulkJobs.get(req.params.jobId);
+    if (!job) throw Object.assign(new Error('Bulk summary job not found'), { status: 404 });
+    res.json(job);
   });
   app.get('/api/activity', async (_req, res) => {
     const records = await deps.collection().find({ task: { $in: ['review_summarization', 'preference_prediction'] } }).sort({ _id: -1 }).limit(20).toArray();

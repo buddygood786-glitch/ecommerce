@@ -106,9 +106,13 @@ export async function summarizeReviews(category, reviews) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(Number(process.env.REVIEW_MODEL_TIMEOUT_MS || 60000)),
       body: JSON.stringify({
-        // Scale with input size so a longer review list has room to finish
-        // its sentence instead of getting cut off mid-clause.
-        model: process.env.REVIEW_MODEL_NAME || 'promoterx-review-summarization', temperature: 0, max_tokens: Math.min(300, 80 + reviews.length * 25),
+        // Scale with actual input length (words), not just review count: at
+        // bulk-summary recursion levels past the first, each "review" is
+        // already a dense merged summary, not a short original sentence, so
+        // counting reviews alone badly underestimates the room needed and
+        // cuts the output off mid-sentence. ~2 output tokens per input word,
+        // generous headroom, capped to avoid runaway generation.
+        model: process.env.REVIEW_MODEL_NAME || 'promoterx-review-summarization', temperature: 0, max_tokens: Math.min(450, 100 + reviews.join(' ').split(/\s+/).filter(Boolean).length * 2),
         messages: [{ role: 'system', content: REVIEW_SUMMARY_SYSTEM_PROMPT }, { role: 'user', content: JSON.stringify({ category, reviews }) }],
       }),
     });
@@ -120,4 +124,49 @@ export async function summarizeReviews(category, reviews) {
   const summary = data?.choices?.[0]?.message?.content?.trim();
   if (!summary) throw Object.assign(new Error('Review model returned an empty response'), { code: 'invalid_output' });
   return { summary };
+}
+
+// The single-call limit verified clean by manual testing (see
+// docs/records/validation/2026-10-06-review-summarization-lora-vs-base-final-test.md
+// for the base result; batch size chosen from follow-up testing the same
+// session this function was added). Bulk summarization chunks into groups of
+// this size and recursively re-summarizes the results until one summary is
+// left, so a large review set still only ever asks the model to compress
+// what it was actually built to handle.
+export const REVIEW_BATCH_SIZE = 6;
+
+export function countReviewBatches(count, batchSize = REVIEW_BATCH_SIZE) {
+  let total = 0;
+  let level = count;
+  do {
+    const batches = Math.ceil(level / batchSize);
+    total += batches;
+    level = batches;
+  } while (level > 1);
+  return total;
+}
+
+// Feeding the model's own compound-sentence output back in as "reviews" at
+// level 2+ is outside what it was trained on (training only ever used plain
+// short review sentences as input) -- manually verified this still produces
+// grounded, coherent output rather than breaking down, though it's more
+// likely to silently drop a minor point than a single-level call is.
+export async function summarizeManyReviews(category, reviews, onProgress) {
+  let level = reviews;
+  let levelNum = 0;
+  const levels = [];
+  do {
+    const batches = [];
+    for (let i = 0; i < level.length; i += REVIEW_BATCH_SIZE) batches.push(level.slice(i, i + REVIEW_BATCH_SIZE));
+    const outputs = [];
+    for (let i = 0; i < batches.length; i++) {
+      const { summary } = await summarizeReviews(category, batches[i]);
+      outputs.push(summary);
+      onProgress?.({ level: levelNum, batchIndex: i, batchCount: batches.length });
+    }
+    levels.push({ level: levelNum, inputCount: level.length, outputs });
+    level = outputs;
+    levelNum++;
+  } while (level.length > 1);
+  return { summary: level[0], levels };
 }

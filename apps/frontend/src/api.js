@@ -20,6 +20,8 @@ export const generateCopy = payload => send('/api/generations', payload);
 export const saveCopy = (id, payload) => send(`/api/generations/${id}`, payload, 'PATCH');
 export const extractFacts = payload => send('/api/extractions', payload);
 export const summarize = (category, reviews) => send('/api/review-summaries', { category, reviews });
+export const startBulkSummary = (category, reviews) => send('/api/review-summaries/bulk', { category, reviews });
+export const getBulkSummaryStatus = jobId => request(`/api/review-summaries/bulk/${jobId}`);
 export const predictPreferences = events => send('/api/preferences', { events });
 export const recommend = preferencesId => send('/api/recommendations', { preferencesId });
 export const getActivity = () => request('/api/activity');
