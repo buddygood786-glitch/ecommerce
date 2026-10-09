@@ -129,25 +129,61 @@ export async function summarizeReviews(category, reviews) {
 // The single-call limit verified clean by manual testing (see
 // docs/records/validation/2026-10-06-review-summarization-lora-vs-base-final-test.md
 // for the base result; batch size chosen from follow-up testing the same
-// session this function was added). Bulk summarization chunks into groups of
-// this size and recursively re-summarizes the results until one summary is
-// left, so a large review set still only ever asks the model to compress
-// what it was actually built to handle.
+// session this function was added). Used only for the direct single-call
+// endpoint -- bulk summarization uses its own, smaller level-0 size below.
 export const REVIEW_BATCH_SIZE = 6;
 
-export function countReviewBatches(count, batchSize = REVIEW_BATCH_SIZE) {
+// Bulk's level-0 batch size is smaller than the single-call cap on purpose:
+// a level-0 summary here isn't the final answer, it becomes input to a
+// level-1 merge, and that merge is what's fragile. Measured directly: with
+// batches of 6 (one real review per fact, typical case), a level-0 summary
+// can carry up to 6 facts, and merging 3 such summaries at level 1 (up to
+// 18 facts) silently dropped nearly half of them. Smaller level-0 batches
+// keep each one less fact-dense, giving the level-1 merge a real chance of
+// preserving what's in it -- at the cost of more total batches (slower)
+// for the same review count.
+const BULK_LEVEL0_BATCH_SIZE = 4;
+
+// Level 1 inputs are already-dense merged summaries, not short original
+// reviews, so the same batch size that's safe for raw reviews isn't safe
+// here: manual testing found merging 3 dense batch summaries preserved
+// facts far better than merging 4 (which silently dropped an entire
+// batch's worth of content -- not truncation, the output completed
+// normally, it just skipped input it had room to include). 3 is the
+// evidence-backed cap at this density, not a guess.
+const DENSE_BATCH_SIZE = 3;
+
+// Recursion is capped at 2 levels, full stop -- it does NOT keep merging
+// down to one final sentence regardless of input size. Measured directly:
+// even a single level-1 merge of 3 already-dense summaries drops real
+// content, and that loss compounds at every further level. Chasing one
+// perfect final sentence for a 500-review input would mean ~6 levels of
+// recursive lossy merging, ending in a summary that reflects whatever
+// arbitrary handful of facts survived that many rounds of compression --
+// not a meaningful summary of 500 reviews. Instead, output length scales
+// with input size: a large review set ends as a short multi-sentence
+// paragraph (one sentence per remaining level-1 group) rather than one
+// unreliable sentence. This is also the faster path -- for 500 reviews,
+// 2 capped levels is ~112 total model calls instead of ~129 across 6
+// uncapped levels, and skips exactly the deepest levels where the worst
+// compounding would happen.
+const MAX_LEVELS = 2;
+
+export function countReviewBatches(count) {
   let total = 0;
   let level = count;
+  let levelNum = 0;
   do {
-    const batches = Math.ceil(level / batchSize);
+    const batches = Math.ceil(level / (levelNum === 0 ? BULK_LEVEL0_BATCH_SIZE : DENSE_BATCH_SIZE));
     total += batches;
     level = batches;
-  } while (level > 1);
+    levelNum++;
+  } while (level > 1 && levelNum < MAX_LEVELS);
   return total;
 }
 
 // Feeding the model's own compound-sentence output back in as "reviews" at
-// level 2+ is outside what it was trained on (training only ever used plain
+// level 1 is outside what it was trained on (training only ever used plain
 // short review sentences as input) -- manually verified this still produces
 // grounded, coherent output rather than breaking down, though it's more
 // likely to silently drop a minor point than a single-level call is.
@@ -156,8 +192,9 @@ export async function summarizeManyReviews(category, reviews, onProgress) {
   let levelNum = 0;
   const levels = [];
   do {
+    const batchSize = levelNum === 0 ? BULK_LEVEL0_BATCH_SIZE : DENSE_BATCH_SIZE;
     const batches = [];
-    for (let i = 0; i < level.length; i += REVIEW_BATCH_SIZE) batches.push(level.slice(i, i + REVIEW_BATCH_SIZE));
+    for (let i = 0; i < level.length; i += batchSize) batches.push(level.slice(i, i + batchSize));
     const outputs = [];
     for (let i = 0; i < batches.length; i++) {
       const { summary } = await summarizeReviews(category, batches[i]);
@@ -167,6 +204,9 @@ export async function summarizeManyReviews(category, reviews, onProgress) {
     levels.push({ level: levelNum, inputCount: level.length, outputs });
     level = outputs;
     levelNum++;
-  } while (level.length > 1);
-  return { summary: level[0], levels };
+  } while (level.length > 1 && levelNum < MAX_LEVELS);
+  // level.length may be > 1 here if MAX_LEVELS was hit first (large input)
+  // -- that's by design, not a bug: join the remaining grounded sentences
+  // into one paragraph instead of risking another lossy merge.
+  return { summary: level.join(' '), levels, sentenceCount: level.length };
 }

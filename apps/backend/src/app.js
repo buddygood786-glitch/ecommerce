@@ -164,7 +164,7 @@ export function createApp(overrides = {}) {
         // between (while the Mongo insert is still in flight) would see
         // status:'done' with result still null and crash the frontend,
         // which always reads bulkJob.result once status is 'done'.
-        const doc = { task: 'review_summarization', category, reviews, summary: result.summary, levels: result.levels, method: 'generative_bulk', model, createdAt: new Date() };
+        const doc = { task: 'review_summarization', category, reviews, summary: result.summary, sentenceCount: result.sentenceCount, levels: result.levels, method: 'generative_bulk', model, createdAt: new Date() };
         const saved = await deps.collection().insertOne(doc);
         job.result = serialize({ ...doc, _id: saved.insertedId });
         job.status = 'done';
