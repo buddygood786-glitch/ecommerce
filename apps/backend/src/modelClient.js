@@ -106,7 +106,9 @@ export async function summarizeReviews(category, reviews) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(Number(process.env.REVIEW_MODEL_TIMEOUT_MS || 60000)),
       body: JSON.stringify({
-        model: process.env.REVIEW_MODEL_NAME || 'promoterx-review-summarization', temperature: 0, max_tokens: 150,
+        // Scale with input size so a longer review list has room to finish
+        // its sentence instead of getting cut off mid-clause.
+        model: process.env.REVIEW_MODEL_NAME || 'promoterx-review-summarization', temperature: 0, max_tokens: Math.min(300, 80 + reviews.length * 25),
         messages: [{ role: 'system', content: REVIEW_SUMMARY_SYSTEM_PROMPT }, { role: 'user', content: JSON.stringify({ category, reviews }) }],
       }),
     });

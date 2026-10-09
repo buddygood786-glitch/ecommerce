@@ -114,12 +114,13 @@ export function createApp(overrides = {}) {
     const { category, reviews } = validate(() => {
       const category = cleanText(req.body?.category, 'category', { required: true });
       if (!Object.hasOwn(categoryFields, category)) throw new Error('category must be shirt, pants, or shoe');
-      // Capped at 4, not 20: every training, validation, and test example this
-      // adapter has ever seen used groups of 2-4 reviews (scripts/generate_review_summarization_data.py's
-      // GROUP_SIZES). Past that it degrades into repetitive, incoherent output
-      // instead of a clean single-sentence summary — observed directly, not
-      // theoretical.
-      if (!Array.isArray(req.body?.reviews) || req.body.reviews.length < 1 || req.body.reviews.length > 4) throw new Error('Supply 1–4 reviews. This model was only trained on small groups and produces poor summaries past that.');
+      // Capped at 6, not 20: training only ever used groups of 2-4
+      // (scripts/generate_review_summarization_data.py's GROUP_SIZES), but
+      // manual testing (with max_tokens scaled to input size, see
+      // modelClient.js) found output stays clean through 6. Past that it
+      // degrades gradually — dropped facts, then sentiment misattribution —
+      // not a hard cliff, but not worth exposing past the verified point.
+      if (!Array.isArray(req.body?.reviews) || req.body.reviews.length < 1 || req.body.reviews.length > 6) throw new Error('Supply 1–6 reviews. Past that this model starts dropping or misreading points.');
       return { category, reviews: req.body.reviews.map(text => cleanText(text, 'review', { required: true, max: 600 })) };
     });
     const model = await deps.reviewModelHealth();
