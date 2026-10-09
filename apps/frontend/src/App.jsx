@@ -79,7 +79,10 @@ export default function App() {
   useEffect(() => {
     if (!bulkJob || bulkJob.status !== 'running') return;
     const timer = setInterval(async () => {
-      try { setBulkJob(await getBulkSummaryStatus(bulkJob.jobId)); }
+      // The status response has no jobId field of its own (it's only ever
+      // known as the URL param) -- merge, don't replace, or jobId goes
+      // undefined after the first poll and every poll after 404s forever.
+      try { const status = await getBulkSummaryStatus(bulkJob.jobId); setBulkJob(current => ({ ...current, ...status })); }
       catch (failure) { setBulkError(failure.message); }
     }, 2000);
     return () => clearInterval(timer);
