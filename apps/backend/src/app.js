@@ -160,10 +160,14 @@ export function createApp(overrides = {}) {
     bulkJobs.set(jobId, job);
     deps.summarizeManyReviews(category, reviews, progress => { job.completedBatches++; job.currentLevel = progress.level; })
       .then(async result => {
-        job.status = 'done';
+        // Set result before flipping status, not after: a poll landing in
+        // between (while the Mongo insert is still in flight) would see
+        // status:'done' with result still null and crash the frontend,
+        // which always reads bulkJob.result once status is 'done'.
         const doc = { task: 'review_summarization', category, reviews, summary: result.summary, levels: result.levels, method: 'generative_bulk', model, createdAt: new Date() };
         const saved = await deps.collection().insertOne(doc);
         job.result = serialize({ ...doc, _id: saved.insertedId });
+        job.status = 'done';
       })
       .catch(error => { job.status = 'error'; job.error = error.message; })
       .finally(() => { bulkJobRunning = false; });
