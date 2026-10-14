@@ -187,7 +187,9 @@ export function countReviewBatches(count) {
 // short review sentences as input) -- manually verified this still produces
 // grounded, coherent output rather than breaking down, though it's more
 // likely to silently drop a minor point than a single-level call is.
-export async function summarizeManyReviews(category, reviews, onProgress) {
+export class BulkSummaryCancelled extends Error {}
+
+export async function summarizeManyReviews(category, reviews, onProgress, shouldCancel) {
   let level = reviews;
   let levelNum = 0;
   const levels = [];
@@ -197,6 +199,7 @@ export async function summarizeManyReviews(category, reviews, onProgress) {
     for (let i = 0; i < level.length; i += batchSize) batches.push(level.slice(i, i + batchSize));
     const outputs = [];
     for (let i = 0; i < batches.length; i++) {
+      if (shouldCancel?.()) throw new BulkSummaryCancelled('Bulk summary cancelled');
       const { summary } = await summarizeReviews(category, batches[i]);
       outputs.push(summary);
       onProgress?.({ level: levelNum, batchIndex: i, batchCount: batches.length });

@@ -2,10 +2,31 @@ import express from 'express';
 import cors from 'cors';
 import { ObjectId } from 'mongodb';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 import { generationsCollection, pingDatabase } from './db.js';
-import { generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, countReviewBatches, REVIEW_BATCH_SIZE } from './modelClient.js';
+import { generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, countReviewBatches, REVIEW_BATCH_SIZE, BulkSummaryCancelled } from './modelClient.js';
 import { cleanText, validateGrounding, validateCopy, validateProductInput, validateImage, categoryFields, retainSupportedExtractionFacts } from './validation.js';
 import { installAuth } from './auth.js';
+
+// apps/backend/src/app.js -> repo root is three levels up.
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const metricsRoot = join(repoRoot, 'docs', 'records', 'review-summarization-module', 'metrics');
+// Static manifest, not a directory scan: these are specific, already-curated
+// evaluation runs (see docs/records/review-summarization-module/README.md),
+// and the display order/labels below tell the training story in sequence
+// rather than however the filesystem happens to list them.
+const performanceManifest = [
+  { path: 'base-model/frozen-test-200', stage: 'Base model', dataset: 'Frozen test (200)' },
+  { path: 'v2-grammar-fixed-discarded/frozen-test-200', stage: 'v2 (discarded — rigid template)', dataset: 'Frozen test (200)' },
+  { path: 'v3-checkpoint-selection/checkpoint-45', stage: 'v3 checkpoint-45', dataset: 'Validation (30)' },
+  { path: 'v3-checkpoint-selection/checkpoint-90', stage: 'v3 checkpoint-90 (selected)', dataset: 'Validation (30)' },
+  { path: 'v3-checkpoint-selection/checkpoint-135', stage: 'v3 checkpoint-135', dataset: 'Validation (30)' },
+  { path: 'v3-final-accepted/frozen-test-200', stage: 'v3 checkpoint-90 (final, accepted)', dataset: 'Frozen test (200)' },
+  { path: 'base-model/spotcheck-18', stage: 'Base model', dataset: 'Real-review spot-check (18)' },
+  { path: 'v3-final-accepted/spotcheck-18', stage: 'v3 checkpoint-90 (final, accepted)', dataset: 'Real-review spot-check (18)' },
+];
 
 export function createApp(overrides = {}) {
   const deps = { collection: generationsCollection, pingDatabase, generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, ...overrides };
@@ -156,9 +177,9 @@ export function createApp(overrides = {}) {
     bulkJobRunning = true;
     const jobId = randomUUID();
     const totalBatches = countReviewBatches(reviews.length);
-    const job = { status: 'running', reviewCount: reviews.length, totalBatches, completedBatches: 0, currentLevel: 0, result: null, error: null, createdAt: new Date() };
+    const job = { status: 'running', reviewCount: reviews.length, totalBatches, completedBatches: 0, currentLevel: 0, result: null, error: null, cancelled: false, createdAt: new Date() };
     bulkJobs.set(jobId, job);
-    deps.summarizeManyReviews(category, reviews, progress => { job.completedBatches++; job.currentLevel = progress.level; })
+    deps.summarizeManyReviews(category, reviews, progress => { job.completedBatches++; job.currentLevel = progress.level; }, () => job.cancelled)
       .then(async result => {
         // Set result before flipping status, not after: a poll landing in
         // between (while the Mongo insert is still in flight) would see
@@ -169,7 +190,10 @@ export function createApp(overrides = {}) {
         job.result = serialize({ ...doc, _id: saved.insertedId });
         job.status = 'done';
       })
-      .catch(error => { job.status = 'error'; job.error = error.message; })
+      .catch(error => {
+        job.status = error instanceof BulkSummaryCancelled ? 'cancelled' : 'error';
+        job.error = error.message;
+      })
       .finally(() => { bulkJobRunning = false; });
     res.status(202).json({ jobId, totalBatches });
   });
@@ -177,6 +201,21 @@ export function createApp(overrides = {}) {
     const job = bulkJobs.get(req.params.jobId);
     if (!job) throw Object.assign(new Error('Bulk summary job not found'), { status: 404 });
     res.json(job);
+  });
+  app.post('/api/review-summaries/bulk/:jobId/cancel', async (req, res) => {
+    const job = bulkJobs.get(req.params.jobId);
+    if (!job) throw Object.assign(new Error('Bulk summary job not found'), { status: 404 });
+    if (job.status === 'running') job.cancelled = true;
+    res.json(job);
+  });
+  app.get('/api/model-performance', async (_req, res) => {
+    const rows = await Promise.all(performanceManifest.map(async entry => {
+      try {
+        const summary = JSON.parse(await readFile(join(metricsRoot, entry.path, 'summary.json'), 'utf8'));
+        return { ...entry, ...summary };
+      } catch { return { ...entry, error: 'summary.json not found on disk' }; }
+    }));
+    res.json(rows);
   });
   app.get('/api/activity', async (_req, res) => {
     const records = await deps.collection().find({ task: { $in: ['review_summarization', 'preference_prediction'] } }).sort({ _id: -1 }).limit(20).toArray();
