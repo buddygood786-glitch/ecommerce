@@ -103,6 +103,17 @@ export function createApp(overrides = {}) {
     const records = await deps.collection().find(query).sort({ _id: -1 }).limit(limit).toArray();
     res.json(records.map(serialize));
   });
+  app.get('/api/catalog', async (req, res) => {
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 24, 1), 100);
+    const query = { task: 'product_copywriting', reviewStatus: 'approved' };
+    if (req.query.category) {
+      if (!Object.hasOwn(categoryFields, req.query.category)) throw Object.assign(new Error('category must be shirt, pants, or shoe'), { status: 400 });
+      query.category = req.query.category;
+    }
+    if (req.query.before) query._id = { $lt: idOf(req.query.before) };
+    const records = await deps.collection().find(query).sort({ _id: -1 }).limit(limit).toArray();
+    res.json(records.map(serialize));
+  });
   app.get('/api/generations/:id', async (req, res) => res.json(serialize(await recordFor(req.params.id))));
   app.patch('/api/generations/:id', async (req, res) => {
     const record = await recordFor(req.params.id);
