@@ -1,5 +1,8 @@
-# Downloaded model weights and local inference binaries
-models/
+# Downloaded model weights and local inference binaries. models/* (not
+# models/) so the negation below can still re-include a specific path --
+# git won't look inside a directory excluded by a parent-level rule.
+models/*
+!models/adapters-shared/
 models/**/*.gguf
 models/qwen3-vl-2b-hf/
 models/qwen3-vl-2b-product-copywriting-merged/
