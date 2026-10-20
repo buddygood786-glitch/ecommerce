@@ -36,10 +36,7 @@ export default function App() {
   const [reviewResult, setReviewResult] = useState(null);
   const [activity, setActivity] = useState([]);
   const [performance, setPerformance] = useState(null);
-  const [catalog, setCatalog] = useState([]);
-  const [catalogCategory, setCatalogCategory] = useState('');
-  const [catalogHasMore, setCatalogHasMore] = useState(false);
-  const [catalogLoaded, setCatalogLoaded] = useState(false);
+  const [catalog, setCatalog] = useState(null);
   const [events, setEvents] = useState([]);
   const [action, setAction] = useState('like');
   const [profile, setProfile] = useState(null);
@@ -85,16 +82,16 @@ export default function App() {
   useEffect(() => {
     if (tab === 'performance' && !performance) getModelPerformance().then(setPerformance).catch(failure => setError(failure.message));
   }, [tab]);
-  async function loadCatalog(category) {
-    try { const items = await getCatalog(category || undefined); setCatalog(items); setCatalogHasMore(items.length === 24); setCatalogLoaded(true); }
-    catch (failure) { setError(failure.message); }
-  }
-  // Loaded once per tab visit / filter change, not kept polling -- the
-  // underlying data only changes when a product studio approval happens,
-  // and that flow already has its own feedback (the notice banner).
+  // Loaded once per tab visit, not kept polling -- the underlying data only
+  // changes when a product studio approval happens, and that flow already
+  // has its own feedback (the notice banner). One section per category,
+  // capped at 15 each, fetched in parallel rather than one combined list.
   useEffect(() => {
-    if (tab === 'catalog') loadCatalog(catalogCategory);
-  }, [tab, catalogCategory]);
+    if (tab !== 'catalog' || catalog) return;
+    Promise.all(['shirt','pants','shoe'].map(category => getCatalog(category, 15)))
+      .then(([shirt, pants, shoe]) => setCatalog({ shirt, pants, shoe }))
+      .catch(failure => setError(failure.message));
+  }, [tab, catalog]);
   function refreshActivity() { getActivity().then(records => setActivity(records.filter(item => item.task === 'review_summarization'))).catch(() => {}); }
   // Bulk summarization polls in its own effect rather than using the global
   // busy/run() wrapper — it runs for minutes in the background on the
@@ -227,13 +224,25 @@ export default function App() {
     {tab === 'reviews' && <section className="workspace"><div className="panel form-panel"><Heading step="03" title="Bulk summarize (more than 6 reviews)"/><p className="hint">Paste up to 500 reviews, one per line. Batched into groups of 6, summarized, then merged once more in smaller groups of 3 — capped at that, on purpose: merging further compounds information loss, so a large set comes back as a short multi-sentence summary rather than one unreliable sentence. Runs in the background — minutes, not seconds, for a large set.</p><Field label="Reviews"><textarea value={bulkReviews} onChange={event => setBulkReviews(event.target.value)} rows={10} placeholder="Paste a large number of reviews here, one per line."/></Field>{bulkError && <p className="error-card" role="alert">{bulkError}</p>}<div className="actions"><button className="primary" disabled={health.reviewModel !== 'ok' || bulkJob?.status === 'running' || !bulkReviews.trim()} onClick={startBulk}>Start bulk summary</button></div></div><div className="panel form-panel"><Heading step="04" title="Bulk summary progress"/>{!bulkJob && <p className="hint">Progress and the final summary will appear here.</p>}{bulkJob?.status === 'running' && <><p className="hint">Processing level {bulkJob.currentLevel} · {bulkJob.completedBatches} / {bulkJob.totalBatches} batches{bulkEta(bulkJob) && ` · ${bulkEta(bulkJob)}`}</p><div className="progress-track"><div className="progress-fill" style={{ width: `${Math.min(100, (bulkJob.completedBatches / Math.max(bulkJob.totalBatches, 1)) * 100)}%` }}/></div><button className="text-button spaced" onClick={cancelBulk}>Cancel</button></>}{bulkJob?.status === 'cancelled' && <p className="hint">Bulk summary cancelled.</p>}{bulkJob?.status === 'error' && <p className="error-card" role="alert">{bulkJob.error}</p>}{bulkJob?.status === 'done' && bulkJob.result && <><p className="hint">AI-generated from {bulkJob.result.reviews.length} reviews</p><blockquote><p>{bulkJob.result.summary}</p></blockquote><CopyButton text={bulkJob.result.summary}/></>}</div></section>}
     {tab === 'reviews' && <section className="panel history-panel"><Heading step="05" title="Recent summaries"/>{!activity.length ? <p className="hint">Past summaries will appear here.</p> : <ul className="activity-list">{activity.map(item => <li key={item.id}><span className="status-pill">{item.method === 'generative_bulk' ? 'bulk' : 'single'}</span><strong>{label(item.category)}</strong><p>{item.summary}</p><small>{new Date(item.createdAt).toLocaleString()} · {item.reviews.length} review{item.reviews.length === 1 ? '' : 's'}</small></li>)}</ul>}</section>}
     {tab === 'preferences' && <><section className="workspace"><div className="panel form-panel"><Heading step="01" title="Product preferences"/><p className="hint">Use the product facts entered in Product studio to record an interaction. Scores count views (1), likes (2), and purchases (3). This is an explainable baseline, not a trained prediction model.</p><Field label="Interaction"><select value={action} onChange={event => setAction(event.target.value)}><option value="view">Viewed</option><option value="like">Liked</option><option value="purchase">Purchased</option></select></Field><div className="actions"><button className="secondary" disabled={Boolean(busy)} onClick={() => { if (!form.subcategory.trim() || !form.color.trim()) { setError('Enter a subcategory and color in Product studio first.'); return; } setEvents([...events,{ action, product: productFrom(form) }]); setProfile(null); setRecommendations(null); setNotice('Product interaction added.'); }}>Add current product</button><button className="text-button" disabled={Boolean(busy)} onClick={() => { setEvents([]); setProfile(null); setRecommendations(null); }}>Clear interactions</button></div><ul>{events.map((event,index) => <li key={index}>{event.action}: {event.product.attributes.color} {event.product.subcategory}</li>)}</ul><button className="primary" disabled={Boolean(busy) || !events.length} onClick={() => run('Calculating preferences', async () => { setProfile(await predictPreferences(events)); setRecommendations(null); })}>Calculate preferences</button>{profile && <div className="spaced"><h3>Recorded preferences</h3>{profile.preferences.map(item => <p key={item.field}><strong>{label(item.field)}:</strong> {item.values.map(value => `${value.value} (${value.score})`).join(', ')}</p>)}</div>}</div><div className="panel form-panel"><Heading step="02" title="Recommended products"/><p className="hint">Matches come from your approved product copy. Explanations use the exact matching attributes.</p><button className="primary" disabled={Boolean(busy) || !profile} onClick={() => run('Finding matches', async () => setRecommendations(await recommend(profile.id)))}>Find product matches</button>{recommendations && <><p className="hint">Checked {recommendations.catalogCount} approved products.</p>{!recommendations.recommendations.length && <p>No matches yet. Approve a product with matching facts in Product studio.</p>}{recommendations.recommendations.map(item => <article className="match-card" key={item.id}><h3>{item.output.title}</h3><p>{item.output.description}</p><p className="match-reason">{item.explanation}</p><small>Match score: {item.score}</small></article>)}</>}</div></section></>}
-    {tab === 'catalog' && <section className="panel history-panel"><div className="section-heading"><Heading step="01" title="Product catalog"/><select value={catalogCategory} onChange={event => setCatalogCategory(event.target.value)}><option value="">All categories</option><option value="shirt">Shirt</option><option value="pants">Pants</option><option value="shoe">Shoe</option></select></div><p className="hint">Approved product copy only — the same catalog used for preference matching.</p>{!catalogLoaded && <p className="hint">Loading…</p>}{catalogLoaded && !catalog.length && <p className="no-data">No approved products yet. Approve a draft in Product studio first.</p>}{catalog.length > 0 && <div className="grid catalog-grid">{catalog.map(item => <article className="match-card" key={item.id}><h3>{item.approvedOutput.title}</h3><p>{item.approvedOutput.description}</p><small>{label(item.category)} · {item.subcategory} · {label(item.audience)} · approved {new Date(item.approvedAt).toLocaleDateString()}</small></article>)}</div>}{catalogHasMore && <button className="text-button spaced" onClick={() => run('Loading more', async () => { const older = await getCatalog(catalogCategory || undefined, catalog.at(-1).id); setCatalog([...catalog, ...older]); setCatalogHasMore(older.length === 24); })}>Load more</button>}</section>}
+    {tab === 'catalog' && <section className="panel history-panel"><Heading step="01" title="Product catalog"/><p className="hint">Approved product copy only — the same catalog used for preference matching. Up to 15 per category.</p>{!catalog && <p className="hint">Loading…</p>}{catalog && ['shirt','pants','shoe'].map(category => <div className="catalog-section" key={category}><h3 className="catalog-section-title">{label(category)}s <small>({catalog[category].length})</small></h3>{!catalog[category].length ? <p className="no-data">No approved {category}s yet.</p> : <div className="grid catalog-grid">{catalog[category].map(item => <article className="match-card catalog-card" key={item.id}><CategoryIcon category={category}/><h3>{item.approvedOutput.title}</h3><p>{item.approvedOutput.description}</p><small>{item.subcategory} · {label(item.audience)} · approved {new Date(item.approvedAt).toLocaleDateString()}</small></article>)}</div>}</div>)}</section>}
     {tab === 'performance' && <section className="panel history-panel"><Heading step="01" title="Review-summarization adapter — training & evaluation"/><p className="hint">Read live from the stored evaluation files under docs/records/review-summarization-module/ — not hardcoded numbers. ROUGE-L is word-overlap against one fixed reference sentence; grounded rate is whether the output only stated facts actually present in the source reviews.</p>{!performance && <p className="hint">Loading…</p>}{performance && <div className="table-wrap"><table><thead><tr><th>Stage</th><th>Dataset</th><th>Records</th><th>ROUGE-L</th><th>Grounded rate</th><th>Invented claims</th></tr></thead><tbody>{performance.map((row,index) => <tr key={index}>{row.error ? <td colSpan={6} className="no-data">{row.stage} · {row.dataset}: {row.error}</td> : <><td>{row.stage}</td><td>{row.dataset}</td><td>{row.records}</td><td>{row.average_rouge_l.toFixed(4)}</td><td>{Math.round(row.grounded_rate * 100)}%</td><td>{row.invented_inference_word_count}</td></>}</tr>)}</tbody></table></div>}</section>}
   </main>;
 }
 function Field({ label: text, required, children }) { return <label className="field"><span>{text}{required && <b>*</b>}</span>{children}</label>; }
 function Heading({ step, title }) { return <div className="section-heading"><div>{step && <span className="step">{step}</span>}<h2>{title}</h2></div></div>; }
 function Status({ name, value }) { return <div className="status"><i className={value === 'ok' ? 'online' : ''}/><span>{name}<small>{value}</small></span></div>; }
+// Dummy placeholder art, one per category -- approved copy has no stored
+// product photo (only photo-mode generation ever touches an image, and
+// that's not persisted per catalog item), so every card in a category
+// shows this same generic silhouette rather than nothing at all.
+const CATEGORY_ICONS = {
+  shirt: <path d="M35 20 L50 10 L65 20 L85 15 L95 35 L80 42 L80 90 L20 90 L20 42 L5 35 L15 15 Z"/>,
+  pants: <path d="M25 10 H75 L78 90 L58 90 L50 40 L42 90 L22 90 Z"/>,
+  shoe: <path d="M15 70 H30 V45 C30 35 40 30 50 32 L75 40 C88 44 92 55 90 65 L90 75 H15 Z"/>,
+};
+function CategoryIcon({ category }) {
+  return <svg className="category-icon" viewBox="0 0 100 100" width="56" height="56" fill="currentColor" aria-hidden="true">{CATEGORY_ICONS[category]}</svg>;
+}
 function CopyButton({ text }) {
   const [copied, setCopied] = useState(false);
   return <button type="button" className="text-button" onClick={() => {

@@ -15,7 +15,7 @@ async function request(path, options = {}) {
 const send = (path, payload, method = 'POST') => request(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
 export const getHealth = () => request('/api/health');
 export const listGenerations = before => request(`/api/generations?limit=20${before ? `&before=${before}` : ''}`);
-export const getCatalog = (category, before) => request(`/api/catalog?limit=24${category ? `&category=${category}` : ''}${before ? `&before=${before}` : ''}`);
+export const getCatalog = (category, limit = 24) => request(`/api/catalog?limit=${limit}${category ? `&category=${category}` : ''}`);
 export const getGeneration = id => request(`/api/generations/${id}`);
 export const generateCopy = payload => send('/api/generations', payload);
 export const saveCopy = (id, payload) => send(`/api/generations/${id}`, payload, 'PATCH');

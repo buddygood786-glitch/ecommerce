@@ -8,3 +8,5 @@ fieldset{border:0;padding:0;margin:0;min-width:0}textarea{font:inherit;resize:ve
 .progress-track{width:100%;height:10px;border-radius:999px;background:#edf2ed;overflow:hidden;margin-top:10px}.progress-fill{height:100%;background:#2aa76b;border-radius:999px;transition:width .4s ease}
 .activity-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}.activity-list li{border:1px solid #dce5dc;border-radius:12px;padding:14px 16px}.activity-list p{margin:8px 0;line-height:1.55;color:#435047}.activity-list small{color:#8a948d}
 .catalog-grid{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}.catalog-grid .match-card{margin-top:0}
+.catalog-section{margin-top:22px}.catalog-section:first-of-type{margin-top:18px}.catalog-section-title{font:700 16px "Manrope",sans-serif;margin:0 0 14px;color:#173a29}.catalog-section-title small{font-weight:600;color:#8a948d;font-size:13px}
+.catalog-card{display:flex;flex-direction:column;gap:10px}.category-icon{color:#4c8a68;background:#edf2ed;border-radius:12px;padding:10px;align-self:flex-start}
