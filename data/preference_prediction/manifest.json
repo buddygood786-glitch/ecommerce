@@ -1,0 +1,33 @@
+{
+  "task": "preference_prediction",
+  "generator": "scripts/prepare_preference_prediction_data.py",
+  "source_type": "synthetic",
+  "synthetic_only": true,
+  "label_method": "weighted_attribute_similarity_heuristic",
+  "seed": 42,
+  "max_candidates_per_profile": 20,
+  "records_by_split": {
+    "train": 14440,
+    "validation": 600,
+    "test": 1580
+  },
+  "sources": {
+    "train_products": {
+      "path": "data\\product_copywriting\\train.jsonl",
+      "sha256": "ed6e4f4a9d009feacb33e49b933d69252dcd3f79f2e14e357c06de7ef00e64cb"
+    },
+    "validation_products": {
+      "path": "data\\product_copywriting\\validation.jsonl",
+      "sha256": "e8b840186a145efffe99df4f5d190b8ff4b8e0514de7d8b0d94683042ab46ab1"
+    },
+    "test_products": {
+      "path": "data\\product_copywriting\\test.jsonl",
+      "sha256": "1c966b7c003b01cfbd046ee072d6a91d073d604c8fe798142e6c9b928f2d1018"
+    }
+  },
+  "outputs": {
+    "train": "63f9cd74828d2116e0ff93eb298a144b95ad1667f9a944cc286330b299d4373f",
+    "validation": "5c69c4d922f67dc9518a79bd0525a0d922f101f7a2d6ca13a76ff7a3abff8e38",
+    "test": "a300b34ede48cf75f1fada43a8a27aff49ee6aacb47073deb39bdd1a2aa23e4b"
+  }
+}
