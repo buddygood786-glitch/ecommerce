@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateWithModel, modelHealth, summarizeReviews } from '../src/modelClient.js';
+import {
+  generateRecommendationExplanations,
+  generateWithModel,
+  modelHealth,
+  summarizeReviews,
+} from '../src/modelClient.js';
 import { validateProductInput } from '../src/validation.js';
 const product = validateProductInput({category:'shirt',subcategory:'shirt',audience:'men',attributes:{color:'blue',material:'cotton'}});
 const response = content => new Response(JSON.stringify({choices:[{message:{content}}]}),{headers:{'Content-Type':'application/json'}});
@@ -36,4 +41,46 @@ test('review summary rejects an empty response', async t => {
 test('review summary surfaces model_unavailable on a non-ok response', async t => {
   t.mock.method(globalThis,'fetch',async () => new Response('', {status:503}));
   await assert.rejects(summarizeReviews('shirt',['feels soft']),error => error.code === 'model_unavailable');
+});
+test('recommendation explanations use only the configured local service', async t => {
+  const previous = process.env.RECOMMENDATION_EXPLANATION_URL;
+  process.env.RECOMMENDATION_EXPLANATION_URL = 'http://127.0.0.1:8090/v1/recommendation-explanations';
+  t.after(() => {
+    if (previous === undefined) delete process.env.RECOMMENDATION_EXPLANATION_URL;
+    else process.env.RECOMMENDATION_EXPLANATION_URL = previous;
+  });
+  let sent;
+  t.mock.method(globalThis,'fetch',async (url,options) => {
+    sent = { url: String(url), body: JSON.parse(options.body) };
+    return new Response(JSON.stringify({explanations:['Matches your recorded color preference for blue.']}));
+  });
+  const recommendations = [{product:{category:'shirt',attributes:{color:'blue'}},matches:[{field:'color',value:'blue',score:3}]}];
+  assert.deepEqual(await generateRecommendationExplanations(recommendations),['Matches your recorded color preference for blue.']);
+  assert.equal(sent.url,'http://127.0.0.1:8090/v1/recommendation-explanations');
+  assert.deepEqual(sent.body,{recommendations});
+});
+test('recommendation explanations reject remote endpoints', async t => {
+  const previous = process.env.RECOMMENDATION_EXPLANATION_URL;
+  process.env.RECOMMENDATION_EXPLANATION_URL = 'https://example.invalid/explain';
+  t.after(() => {
+    if (previous === undefined) delete process.env.RECOMMENDATION_EXPLANATION_URL;
+    else process.env.RECOMMENDATION_EXPLANATION_URL = previous;
+  });
+  await assert.rejects(
+    generateRecommendationExplanations([{product:{},matches:[]}]),
+    error => error.code === 'recommendation_explanation_unavailable' && /loopback/.test(error.message),
+  );
+});
+test('recommendation explanations reject a malformed sidecar response', async t => {
+  const previous = process.env.RECOMMENDATION_EXPLANATION_URL;
+  process.env.RECOMMENDATION_EXPLANATION_URL = 'http://localhost:8090/v1/recommendation-explanations';
+  t.after(() => {
+    if (previous === undefined) delete process.env.RECOMMENDATION_EXPLANATION_URL;
+    else process.env.RECOMMENDATION_EXPLANATION_URL = previous;
+  });
+  t.mock.method(globalThis,'fetch',async () => new Response(JSON.stringify({explanations:[]})));
+  await assert.rejects(
+    generateRecommendationExplanations([{product:{},matches:[]}]),
+    error => error.code === 'recommendation_explanation_unavailable' && /invalid explanations/.test(error.message),
+  );
 });

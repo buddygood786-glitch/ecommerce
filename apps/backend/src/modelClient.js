@@ -1,6 +1,93 @@
 import { parseJSON, parseModelOutput, validateGrounding } from './validation.js';
 const baseURL = () => process.env.MODEL_BASE_URL || 'http://127.0.0.1:8080';
 const reviewBaseURL = () => process.env.REVIEW_MODEL_BASE_URL || 'http://127.0.0.1:8082';
+const recommendationExplanationURL = () => process.env.RECOMMENDATION_EXPLANATION_URL?.trim() || '';
+
+export function recommendationExplanationEnabled() {
+  return Boolean(recommendationExplanationURL());
+}
+
+export async function generateRecommendationExplanations(recommendations) {
+  const endpoint = recommendationExplanationURL();
+  if (!endpoint) {
+    throw Object.assign(new Error('Adapter 4 inference is not configured'), {
+      status: 503,
+      code: 'recommendation_explanation_unavailable',
+    });
+  }
+
+  let url;
+  try {
+    url = new URL(endpoint);
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw Object.assign(new Error('Adapter 4 URL must be a valid local HTTP endpoint'), {
+        status: 503,
+        code: 'recommendation_explanation_unavailable',
+      });
+    }
+    throw error;
+  }
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+    throw Object.assign(new Error('Adapter 4 inference URL must use local loopback HTTP'), {
+      status: 503,
+      code: 'recommendation_explanation_unavailable',
+    });
+  }
+  if (!Array.isArray(recommendations) || recommendations.length < 1 || recommendations.length > 10) {
+    throw new TypeError('Adapter 4 accepts between 1 and 10 recommendations');
+  }
+
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(Number(process.env.RECOMMENDATION_EXPLANATION_TIMEOUT_MS || 300000)),
+      body: JSON.stringify({ recommendations }),
+    });
+  } catch (error) {
+    if (error.name === 'TimeoutError' || error.name === 'AbortError' || error instanceof TypeError) {
+      throw Object.assign(new Error('Adapter 4 inference service is unavailable or timed out'), {
+        status: 503,
+        code: 'recommendation_explanation_unavailable',
+      });
+    }
+    throw error;
+  }
+  if (!response.ok) {
+    throw Object.assign(new Error(`Adapter 4 inference service returned HTTP ${response.status}`), {
+      status: 503,
+      code: 'recommendation_explanation_unavailable',
+    });
+  }
+
+  let body;
+  try {
+    body = await response.json();
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw Object.assign(new Error('Adapter 4 inference service returned invalid JSON'), {
+        status: 503,
+        code: 'recommendation_explanation_unavailable',
+      });
+    }
+    throw error;
+  }
+  const explanations = body?.explanations;
+  if (
+    !Array.isArray(explanations)
+    || explanations.length !== recommendations.length
+    || explanations.some(value => typeof value !== 'string' || !value.trim() || value.length > 500)
+  ) {
+    throw Object.assign(new Error('Adapter 4 inference service returned invalid explanations'), {
+      status: 503,
+      code: 'recommendation_explanation_unavailable',
+    });
+  }
+  return explanations.map(value => value.trim());
+}
+
 export async function modelHealth() {
   const response = await fetch(`${baseURL()}/health`, { signal: AbortSignal.timeout(5000) });
   if (!response.ok) return { status: 'offline', name: null, stage: 'unknown' };

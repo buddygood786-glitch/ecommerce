@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { generationsCollection, pingDatabase } from './db.js';
-import { generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, countReviewBatches, REVIEW_BATCH_SIZE, BulkSummaryCancelled } from './modelClient.js';
+import { generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, countReviewBatches, REVIEW_BATCH_SIZE, BulkSummaryCancelled, recommendationExplanationEnabled, generateRecommendationExplanations } from './modelClient.js';
 import { cleanText, validateGrounding, validateCopy, validateProductInput, validateImage, categoryFields, retainSupportedExtractionFacts } from './validation.js';
 import { installAuth } from './auth.js';
 
@@ -29,7 +29,7 @@ const performanceManifest = [
 ];
 
 export function createApp(overrides = {}) {
-  const deps = { collection: generationsCollection, pingDatabase, generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, ...overrides };
+  const deps = { collection: generationsCollection, pingDatabase, generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, recommendationExplanationEnabled, generateRecommendationExplanations, ...overrides };
   const app = express();
   const allowed = new Set([process.env.FRONTEND_ORIGIN || 'http://localhost:5173', 'http://127.0.0.1:5173']);
   // Local application: reject cross-origin mutations even when the browser sends a simple request.
@@ -259,7 +259,8 @@ export function createApp(overrides = {}) {
     const profile = await recordFor(req.body?.preferencesId || '');
     if (profile.task !== 'preference_prediction') throw Object.assign(new Error('Select a preference profile'), { status: 400 });
     const products = await deps.collection().find({ task: 'product_copywriting', reviewStatus: 'approved' }).sort({ _id: -1 }).limit(100).toArray();
-    const recommendations = products.map(product => {
+
+    let recommendations = products.map(product => {
       const reasons = [];
       let score = 0;
       for (const preference of profile.preferences) {
@@ -267,9 +268,54 @@ export function createApp(overrides = {}) {
         const match = preference.values.find(item => item.value === value?.toLowerCase());
         if (match) { score += match.score; reasons.push({ field: preference.field, value, score: match.score }); }
       }
-      return { id: product._id.toString(), output: product.approvedOutput, score, reasons, explanation: reasons.length ? `Matches your recorded preferences: ${reasons.map(reason => `${reason.field.replaceAll('_',' ')}: ${reason.value}`).join('; ')}.` : 'No matching preferences in the supplied interactions.' };
+      return {
+        id: product._id.toString(),
+        output: product.approvedOutput,
+        score,
+        reasons,
+        explanation: reasons.length ? `Matches your recorded preferences: ${reasons.map(reason => `${reason.field.replaceAll('_',' ')}: ${reason.value}`).join('; ')}.` : 'No matching preferences in the supplied interactions.',
+        productEvidence: {
+          category: product.category,
+          subcategory: product.subcategory,
+          attributes: product.attributes,
+        },
+      };
     }).filter(item => item.score > 0).sort((a,b) => b.score - a.score).slice(0,10);
-    res.json({ recommendations, method: 'weighted_fact_matching', catalogCount: products.length });
+
+    let explanationMethod = 'weighted_fact_matching';
+    if (recommendations.length && deps.recommendationExplanationEnabled()) {
+      const explanations = await deps.generateRecommendationExplanations(
+        recommendations.map(item => ({
+          product: item.productEvidence,
+          matches: item.reasons,
+        })),
+      );
+      if (
+        !Array.isArray(explanations)
+        || explanations.length !== recommendations.length
+        || explanations.some(value => typeof value !== 'string' || !value.trim())
+      ) {
+        throw Object.assign(new Error('Adapter 4 returned an invalid explanation batch'), {
+          status: 503,
+          code: 'recommendation_explanation_unavailable',
+        });
+      }
+      recommendations = recommendations.map((item, index) => ({
+        ...item,
+        explanation: explanations[index].trim(),
+      }));
+      explanationMethod = 'recommendation_explanation_lora';
+    }
+
+    res.json({
+      recommendations: recommendations.map(({ productEvidence, ...item }) => ({
+        ...item,
+        explanationMethod,
+      })),
+      method: 'weighted_fact_matching',
+      explanationMethod,
+      catalogCount: products.length,
+    });
   });
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API endpoint not found' }));
   app.use((error, _req, res, _next) => {
