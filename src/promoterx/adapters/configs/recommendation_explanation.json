@@ -1,8 +1,14 @@
 {
   "task": "recommendation_explanation",
   "display_name": "Recommendation explanation",
-  "status": "planned",
-  "weights_path": null,
+  "status": "ready",
+  "weights_path": "${PROMOTERX_RECOMMENDATION_EXPLANATION_ADAPTER}",
   "output_contract": "Grounded explanation based only on supplied recommendation factors and product evidence",
-  "lora": {"rank": 16, "alpha": 32, "dropout": 0.05, "bias": "none", "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"]}
+  "lora": {
+    "rank": 8,
+    "alpha": 16,
+    "dropout": 0.05,
+    "bias": "none",
+    "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"]
+  }
 }

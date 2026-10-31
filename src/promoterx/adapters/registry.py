@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -42,6 +43,8 @@ _CONFIG_DIR = Path(__file__).resolve().parent / "configs"
 def _load_spec(path: Path) -> AdapterSpec:
     data = json.loads(path.read_text(encoding="utf-8"))
     weights = data.get("weights_path")
+    if isinstance(weights, str) and weights.startswith("${") and weights.endswith("}"):
+        weights = os.environ.get(weights[2:-1]) or None
     return AdapterSpec(
         task=Task(data["task"]),
         display_name=data["display_name"],

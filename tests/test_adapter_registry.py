@@ -26,7 +26,7 @@ class AdapterRegistryTests(unittest.TestCase):
             self.assertTrue(adapter.config_path.is_file())
 
     def test_still_planned_adapters_have_no_fake_weights(self) -> None:
-        still_planned = {Task.PRODUCT_COPYWRITING, Task.PREFERENCE_PREDICTION, Task.RECOMMENDATION_EXPLANATION}
+        still_planned = {Task.PRODUCT_COPYWRITING, Task.PREFERENCE_PREDICTION}
         for task in still_planned:
             adapter = get_adapter(task)
             self.assertIsNone(adapter.weights_path)
