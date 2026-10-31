@@ -73,7 +73,11 @@ export function installAuth(app, secret) {
     res.json({ ok: true });
   });
   app.use('/api', (req, res, next) => {
-    if (req.path === '/login') return next();
+    // This gate is the team's shared admin password, separate from
+    // per-user shop accounts (userAccounts.js). Shop sign-in/sign-up must
+    // stay reachable even when this gate is on, or a real customer could
+    // never log in without knowing the team's shared secret.
+    if (req.path === '/login' || req.path.startsWith('/account/')) return next();
     const cookies = parseCookies(req.headers.cookie);
     if (!verifySessionToken(cookies[SESSION_COOKIE], secret)) return res.status(401).json({ error: 'Authentication required' });
     next();

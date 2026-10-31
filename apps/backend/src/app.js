@@ -1,15 +1,26 @@
 import express from 'express';
 import cors from 'cors';
 import { ObjectId } from 'mongodb';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { generationsCollection, pingDatabase } from './db.js';
+import { generationsCollection, usersCollection, cartsCollection, ordersCollection, productReviewsCollection, productReviewSummariesCollection, userEventsCollection, pingDatabase } from './db.js';
 import { generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, countReviewBatches, REVIEW_BATCH_SIZE, BulkSummaryCancelled, recommendationExplanationEnabled, generateRecommendationExplanations } from './modelClient.js';
 import { cleanText, validateGrounding, validateCopy, validateProductInput, validateImage, categoryFields, retainSupportedExtractionFacts } from './validation.js';
 import { installAuth } from './auth.js';
+import { hashPassword, verifyPassword, setUserSessionCookie, clearUserSessionCookie, currentUserId } from './userAccounts.js';
 import { SUPPORTED_TASKS, routeTask } from './router.js';
+
+// Deterministic, display-only -- the catalog has no real price field (it's
+// out of scope for the grounded-copy generation module), so the shop
+// derives a stable price from the product id instead of storing one.
+// Same id always maps to the same price; nothing a customer sees changes
+// between page loads.
+function priceForProduct(productId) {
+  const hash = createHash('sha256').update(String(productId)).digest();
+  return 1999 + (hash.readUInt16BE(0) % 7001); // cents, $19.99-$89.99
+}
 
 // apps/backend/src/app.js -> repo root is three levels up.
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -30,7 +41,7 @@ const performanceManifest = [
 ];
 
 export function createApp(overrides = {}) {
-  const deps = { collection: generationsCollection, pingDatabase, generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, recommendationExplanationEnabled, generateRecommendationExplanations, ...overrides };
+  const deps = { collection: generationsCollection, usersCollection, cartsCollection, ordersCollection, productReviewsCollection, productReviewSummariesCollection, userEventsCollection, pingDatabase, generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, recommendationExplanationEnabled, generateRecommendationExplanations, ...overrides };
   const app = express();
   const allowed = new Set([process.env.FRONTEND_ORIGIN || 'http://localhost:5173', 'http://127.0.0.1:5173']);
   // Local application: reject cross-origin mutations even when the browser sends a simple request.
@@ -56,6 +67,25 @@ export function createApp(overrides = {}) {
     if (!record) throw Object.assign(new Error('Record not found'), { status: 404 });
     return record;
   }
+  // Customer accounts are a separate concern from the admin APP_PASSWORD
+  // gate above: that one (if configured) protects the whole app with one
+  // shared secret, this is per-user sign-in for the shop.
+  async function requireUser(req) {
+    const userId = currentUserId(req);
+    if (!userId) throw Object.assign(new Error('Sign in to continue'), { status: 401 });
+    const user = await deps.usersCollection().findOne({ _id: idOf(userId) });
+    if (!user) throw Object.assign(new Error('Sign in to continue'), { status: 401 });
+    return user;
+  }
+  async function approvedProductById(id) {
+    return deps.collection().findOne({ _id: idOf(id), task: 'product_copywriting', reviewStatus: 'approved' });
+  }
+  async function recordUserEvent(userId, action, product) {
+    await deps.userEventsCollection().insertOne({
+      userId, action, productId: product._id ? product._id.toString() : product.productId,
+      category: product.category, attributes: product.attributes, createdAt: new Date(),
+    });
+  }
   let inferenceBusy = false;
   async function infer(fn) {
     if (inferenceBusy) throw Object.assign(new Error('The local model is busy. Please try again shortly.'), { status: 429 });
@@ -74,6 +104,38 @@ export function createApp(overrides = {}) {
   app.get('/api/health', async (_req, res) => {
     const [db, model, reviewModel] = await Promise.all([deps.pingDatabase().catch(() => false), deps.modelHealth().catch(() => ({ status: 'offline', name: null, stage: 'unknown' })), deps.reviewModelHealth().catch(() => ({ status: 'offline' }))]);
     res.json({ service: 'promoterx', api: 'ok', mongodb: db ? 'ok' : 'error', model: model.status, modelInfo: model, reviewModel: reviewModel.status, ready: db && model.status === 'ok' });
+  });
+  function parseAccountCredentials(body) {
+    const email = cleanText(body?.email, 'email', { required: true, max: 200 })?.toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address');
+    const password = body?.password;
+    if (typeof password !== 'string' || password.length < 8 || password.length > 200) throw new Error('Password must be 8-200 characters');
+    return { email, password };
+  }
+  function serializeUser(user) { return { id: user._id.toString(), email: user.email, name: user.name }; }
+  app.post('/api/account/register', async (req, res) => {
+    const { email, password } = validate(() => parseAccountCredentials(req.body));
+    const name = validate(() => cleanText(req.body?.name, 'name', { required: true, max: 120 }));
+    const existing = await deps.usersCollection().findOne({ email });
+    if (existing) throw Object.assign(new Error('An account with this email already exists'), { status: 409 });
+    const doc = { email, name, passwordHash: hashPassword(password), createdAt: new Date() };
+    const saved = await deps.usersCollection().insertOne(doc);
+    setUserSessionCookie(res, req, saved.insertedId.toString());
+    res.status(201).json(serializeUser({ ...doc, _id: saved.insertedId }));
+  });
+  app.post('/api/account/login', async (req, res) => {
+    const { email, password } = validate(() => parseAccountCredentials(req.body));
+    const user = await deps.usersCollection().findOne({ email });
+    if (!user || !verifyPassword(password, user.passwordHash)) throw Object.assign(new Error('Incorrect email or password'), { status: 401 });
+    setUserSessionCookie(res, req, user._id.toString());
+    res.json(serializeUser(user));
+  });
+  app.post('/api/account/logout', async (req, res) => { clearUserSessionCookie(res, req); res.json({ ok: true }); });
+  app.get('/api/account/me', async (req, res) => {
+    const userId = currentUserId(req);
+    if (!userId) return res.json({ user: null });
+    const user = await deps.usersCollection().findOne({ _id: idOf(userId) });
+    res.json({ user: user ? serializeUser(user) : null });
   });
   async function runProductCopywriting(product) {
     const isPhoto = product.inputMode === 'photo';
@@ -117,7 +179,119 @@ export function createApp(overrides = {}) {
     }
     if (req.query.before) query._id = { $lt: idOf(req.query.before) };
     const records = await deps.collection().find(query).sort({ _id: -1 }).limit(limit).toArray();
-    res.json(records.map(serialize));
+    res.json(records.map(record => ({ ...serialize(record), priceCents: priceForProduct(record._id.toString()) })));
+  });
+  function serializeProductReview(review) { return { id: review._id.toString(), rating: review.rating, text: review.text, userName: review.userName, createdAt: review.createdAt }; }
+  function averageRating(reviews) { return reviews.length ? Math.round((reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length) * 10) / 10 : null; }
+  app.get('/api/products/:id', async (req, res) => {
+    const product = await approvedProductById(req.params.id);
+    if (!product) throw Object.assign(new Error('Product not found'), { status: 404 });
+    res.json({ id: product._id.toString(), category: product.category, subcategory: product.subcategory, audience: product.audience, attributes: product.attributes, output: product.approvedOutput, priceCents: priceForProduct(product._id.toString()) });
+  });
+  app.post('/api/products/:id/view', async (req, res) => {
+    const userId = currentUserId(req);
+    if (userId) {
+      const product = await approvedProductById(req.params.id);
+      if (product) await recordUserEvent(userId, 'view', product);
+    }
+    res.json({ ok: true });
+  });
+  function parseProductReviewInput(body) {
+    const rating = body?.rating;
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new Error('rating must be an integer from 1 to 5');
+    const text = cleanText(body?.text, 'text', { required: true, max: 600 });
+    return { rating, text };
+  }
+  // Regenerated on each new/updated review, not on every page view: this
+  // calls the review-summarization model, and a product page shouldn't
+  // trigger an inference call every time someone just looks at it. Below
+  // 2 reviews there isn't enough to summarize, so the cached summary is
+  // cleared rather than left stale from a review that was since edited.
+  async function regenerateProductReviewSummary(productId, category) {
+    const reviews = await deps.productReviewsCollection().find({ productId }).sort({ createdAt: -1 }).limit(REVIEW_BATCH_SIZE).toArray();
+    if (reviews.length < 2) {
+      await deps.productReviewSummariesCollection().findOneAndUpdate({ productId }, { $set: { summary: null, reviewCount: reviews.length, updatedAt: new Date() } }, { upsert: true });
+      return;
+    }
+    const model = await deps.reviewModelHealth();
+    if (model.status !== 'ok') return;
+    const { summary } = await deps.summarizeReviews(category, reviews.map(review => review.text));
+    await deps.productReviewSummariesCollection().findOneAndUpdate({ productId }, { $set: { summary, reviewCount: reviews.length, updatedAt: new Date() } }, { upsert: true });
+  }
+  app.get('/api/products/:id/reviews', async (req, res) => {
+    const productId = req.params.id;
+    const reviews = await deps.productReviewsCollection().find({ productId }).sort({ createdAt: -1 }).limit(50).toArray();
+    const summaryDoc = await deps.productReviewSummariesCollection().findOne({ productId });
+    res.json({ reviews: reviews.map(serializeProductReview), summary: summaryDoc?.summary || null, averageRating: averageRating(reviews) });
+  });
+  app.post('/api/products/:id/reviews', async (req, res) => {
+    const user = await requireUser(req);
+    const productId = req.params.id;
+    const product = await approvedProductById(productId);
+    if (!product) throw Object.assign(new Error('Product not found'), { status: 404 });
+    const { rating, text } = validate(() => parseProductReviewInput(req.body));
+    await deps.productReviewsCollection().findOneAndUpdate(
+      { productId, userId: user._id.toString() },
+      { $set: { rating, text, userName: user.name, productId, userId: user._id.toString(), updatedAt: new Date() }, $setOnInsert: { createdAt: new Date() } },
+      { upsert: true },
+    );
+    await regenerateProductReviewSummary(productId, product.category);
+    const reviews = await deps.productReviewsCollection().find({ productId }).sort({ createdAt: -1 }).limit(50).toArray();
+    const summaryDoc = await deps.productReviewSummariesCollection().findOne({ productId });
+    res.status(201).json({ reviews: reviews.map(serializeProductReview), summary: summaryDoc?.summary || null, averageRating: averageRating(reviews) });
+  });
+  async function hydrateCart(userId) {
+    const cart = await deps.cartsCollection().findOne({ userId });
+    const items = cart?.items || [];
+    const hydrated = [];
+    for (const item of items) {
+      const product = await approvedProductById(item.productId);
+      if (!product) continue; // No longer approved/exists -- drop silently instead of erroring the whole cart.
+      const priceCents = priceForProduct(item.productId);
+      hydrated.push({ productId: item.productId, quantity: item.quantity, title: product.approvedOutput.title, category: product.category, attributes: product.attributes, priceCents, lineTotalCents: priceCents * item.quantity });
+    }
+    return { items: hydrated, subtotalCents: hydrated.reduce((sum, item) => sum + item.lineTotalCents, 0) };
+  }
+  app.get('/api/cart', async (req, res) => {
+    const user = await requireUser(req);
+    res.json(await hydrateCart(user._id.toString()));
+  });
+  app.post('/api/cart/items', async (req, res) => {
+    const user = await requireUser(req);
+    const { productId, quantity } = validate(() => {
+      const productId = cleanText(req.body?.productId, 'productId', { required: true, max: 64 });
+      const quantity = req.body?.quantity;
+      if (!Number.isInteger(quantity) || quantity < 0 || quantity > 20) throw new Error('quantity must be an integer from 0 to 20');
+      return { productId, quantity };
+    });
+    const product = await approvedProductById(productId);
+    if (!product) throw Object.assign(new Error('Product not found or not approved'), { status: 404 });
+    const userId = user._id.toString();
+    const cart = await deps.cartsCollection().findOne({ userId });
+    const items = (cart?.items || []).filter(item => item.productId !== productId);
+    if (quantity > 0) {
+      items.push({ productId, quantity });
+      await recordUserEvent(userId, 'like', product);
+    }
+    await deps.cartsCollection().findOneAndUpdate({ userId }, { $set: { userId, items, updatedAt: new Date() } }, { upsert: true });
+    res.json(await hydrateCart(userId));
+  });
+  function serializeOrder(order) { return { id: order._id.toString(), items: order.items, totalCents: order.totalCents, status: order.status, createdAt: order.createdAt }; }
+  app.get('/api/orders', async (req, res) => {
+    const user = await requireUser(req);
+    const orders = await deps.ordersCollection().find({ userId: user._id.toString() }).sort({ createdAt: -1 }).limit(50).toArray();
+    res.json(orders.map(serializeOrder));
+  });
+  app.post('/api/orders', async (req, res) => {
+    const user = await requireUser(req);
+    const userId = user._id.toString();
+    const cart = await hydrateCart(userId);
+    if (!cart.items.length) throw Object.assign(new Error('Your cart is empty'), { status: 400 });
+    const doc = { userId, items: cart.items, totalCents: cart.subtotalCents, status: 'placed', createdAt: new Date() };
+    const saved = await deps.ordersCollection().insertOne(doc);
+    await deps.cartsCollection().findOneAndUpdate({ userId }, { $set: { userId, items: [], updatedAt: new Date() } }, { upsert: true });
+    for (const item of cart.items) await recordUserEvent(userId, 'purchase', { category: item.category, attributes: item.attributes, productId: item.productId });
+    res.status(201).json(serializeOrder({ ...doc, _id: saved.insertedId }));
   });
   app.get('/api/generations/:id', async (req, res) => res.json(serialize(await recordFor(req.params.id))));
   app.patch('/api/generations/:id', async (req, res) => {
@@ -254,18 +428,26 @@ export function createApp(overrides = {}) {
       return { action: event.action, product: validateProductInput(event.product) };
     });
   }
-  async function runPreferencePrediction(events) {
+  // Pure scoring, shared by both the admin preference-testing tool below
+  // and the shop's own account-level recommendations (built from real
+  // cart/purchase/view history instead of a manually posted event batch) --
+  // one implementation of "what does this interaction history imply",
+  // not two.
+  function computeWeightedPreferences(events) {
     const totals = {};
     const weights = { view: 1, like: 2, purchase: 3 };
     for (const { action, product } of events) {
-      for (const [field, value] of Object.entries({ category: product.category, color: product.attributes.color, material: product.attributes.material, use_case: product.attributes.use_case })) {
+      for (const [field, value] of Object.entries({ category: product.category, color: product.attributes?.color, material: product.attributes?.material, use_case: product.attributes?.use_case })) {
         if (!value) continue;
         const normalized = value.toLowerCase();
         totals[field] ??= Object.create(null);
         totals[field][normalized] = (totals[field][normalized] || 0) + weights[action];
       }
     }
-    const preferences = Object.entries(totals).map(([field, values]) => ({ field, values: Object.entries(values).map(([value, score]) => ({ value, score })).sort((a,b) => b.score - a.score || a.value.localeCompare(b.value)) }));
+    return Object.entries(totals).map(([field, values]) => ({ field, values: Object.entries(values).map(([value, score]) => ({ value, score })).sort((a,b) => b.score - a.score || a.value.localeCompare(b.value)) }));
+  }
+  async function runPreferencePrediction(events) {
+    const preferences = computeWeightedPreferences(events);
     const doc = { task: 'preference_prediction', method: 'weighted_interactions', events, preferences, createdAt: new Date() };
     const saved = await deps.collection().insertOne(doc);
     return serialize({ ...doc, _id: saved.insertedId });
@@ -275,15 +457,11 @@ export function createApp(overrides = {}) {
     const record = await runPreferencePrediction(events);
     res.status(201).json(record);
   });
-  async function runRecommendations(preferencesId) {
-    const profile = await recordFor(preferencesId || '');
-    if (profile.task !== 'preference_prediction') throw Object.assign(new Error('Select a preference profile'), { status: 400 });
-    const products = await deps.collection().find({ task: 'product_copywriting', reviewStatus: 'approved' }).sort({ _id: -1 }).limit(100).toArray();
-
-    let recommendations = products.map(product => {
+  function scoreRecommendations(preferences, products) {
+    return products.map(product => {
       const reasons = [];
       let score = 0;
-      for (const preference of profile.preferences) {
+      for (const preference of preferences) {
         const value = preference.field === 'category' ? product.category : product.attributes[preference.field];
         const match = preference.values.find(item => item.value === value?.toLowerCase());
         if (match) { score += match.score; reasons.push({ field: preference.field, value, score: match.score }); }
@@ -301,7 +479,8 @@ export function createApp(overrides = {}) {
         },
       };
     }).filter(item => item.score > 0).sort((a,b) => b.score - a.score).slice(0,10);
-
+  }
+  async function applyExplanations(recommendations) {
     let explanationMethod = 'weighted_fact_matching';
     if (recommendations.length && deps.recommendationExplanationEnabled()) {
       const explanations = await deps.generateRecommendationExplanations(
@@ -326,7 +505,11 @@ export function createApp(overrides = {}) {
       }));
       explanationMethod = 'recommendation_explanation_lora';
     }
-
+    return { recommendations, explanationMethod };
+  }
+  async function scoredRecommendationsResponse(preferences) {
+    const products = await deps.collection().find({ task: 'product_copywriting', reviewStatus: 'approved' }).sort({ _id: -1 }).limit(100).toArray();
+    const { recommendations, explanationMethod } = await applyExplanations(scoreRecommendations(preferences, products));
     return {
       recommendations: recommendations.map(({ productEvidence, ...item }) => ({
         ...item,
@@ -337,6 +520,18 @@ export function createApp(overrides = {}) {
       catalogCount: products.length,
     };
   }
+  async function runRecommendations(preferencesId) {
+    const profile = await recordFor(preferencesId || '');
+    if (profile.task !== 'preference_prediction') throw Object.assign(new Error('Select a preference profile'), { status: 400 });
+    return scoredRecommendationsResponse(profile.preferences);
+  }
+  app.get('/api/account/recommendations', async (req, res) => {
+    const user = await requireUser(req);
+    const events = await deps.userEventsCollection().find({ userId: user._id.toString() }).toArray();
+    if (!events.length) return res.json({ recommendations: [], method: 'weighted_fact_matching', explanationMethod: 'weighted_fact_matching', catalogCount: 0 });
+    const preferences = computeWeightedPreferences(events.map(event => ({ action: event.action, product: { category: event.category, attributes: event.attributes } })));
+    res.json(await scoredRecommendationsResponse(preferences));
+  });
   app.post('/api/recommendations', async (req, res) => {
     res.json(await runRecommendations(req.body?.preferencesId));
   });

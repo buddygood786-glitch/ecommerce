@@ -10,3 +10,8 @@ fieldset{border:0;padding:0;margin:0;min-width:0}textarea{font:inherit;resize:ve
 .catalog-grid{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}.catalog-grid .match-card{margin-top:0}
 .catalog-section{margin-top:22px}.catalog-section:first-of-type{margin-top:18px}.catalog-section-title{font:700 16px "Manrope",sans-serif;margin:0 0 14px;color:#173a29}.catalog-section-title small{font-weight:600;color:#8a948d;font-size:13px}
 .catalog-card{display:flex;flex-direction:column;gap:10px}.category-icon{color:#4c8a68;background:#edf2ed;border-radius:12px;padding:10px;align-self:flex-start}
+.shop-auth{max-width:420px;margin:40px auto}
+.shop-price{display:block;font-size:18px;color:#173a29;font-weight:800}
+.catalog-card .actions{margin-top:auto;padding-top:14px}
+.activity-list li .actions{margin-top:10px;align-items:center}
+.activity-list li .actions span{font-weight:700;min-width:20px;text-align:center}
