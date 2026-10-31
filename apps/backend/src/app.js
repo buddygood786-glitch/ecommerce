@@ -9,6 +9,7 @@ import { generationsCollection, pingDatabase } from './db.js';
 import { generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, countReviewBatches, REVIEW_BATCH_SIZE, BulkSummaryCancelled, recommendationExplanationEnabled, generateRecommendationExplanations } from './modelClient.js';
 import { cleanText, validateGrounding, validateCopy, validateProductInput, validateImage, categoryFields, retainSupportedExtractionFacts } from './validation.js';
 import { installAuth } from './auth.js';
+import { SUPPORTED_TASKS, routeTask } from './router.js';
 
 // apps/backend/src/app.js -> repo root is three levels up.
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -74,10 +75,9 @@ export function createApp(overrides = {}) {
     const [db, model, reviewModel] = await Promise.all([deps.pingDatabase().catch(() => false), deps.modelHealth().catch(() => ({ status: 'offline', name: null, stage: 'unknown' })), deps.reviewModelHealth().catch(() => ({ status: 'offline' }))]);
     res.json({ service: 'promoterx', api: 'ok', mongodb: db ? 'ok' : 'error', model: model.status, modelInfo: model, reviewModel: reviewModel.status, ready: db && model.status === 'ok' });
   });
-  app.post('/api/generations', async (req, res) => {
-    const product = validate(() => validateProductInput(req.body));
+  async function runProductCopywriting(product) {
     const isPhoto = product.inputMode === 'photo';
-    await infer(async model => {
+    return infer(async model => {
       const started = performance.now();
       let generated, failure;
       try { generated = await (isPhoto ? deps.generateFromImage(product) : deps.generateWithModel(product)); } catch (error) { failure = error; }
@@ -93,8 +93,13 @@ export function createApp(overrides = {}) {
         model, latencyMs: Math.round(performance.now() - started), createdAt: new Date(), updatedAt: new Date(),
       };
       const saved = await deps.collection().insertOne(doc);
-      res.status(generated ? 201 : 502).json(serialize({ ...doc, _id: saved.insertedId }));
+      return serialize({ ...doc, _id: saved.insertedId });
     });
+  }
+  app.post('/api/generations', async (req, res) => {
+    const product = validate(() => validateProductInput(req.body));
+    const record = await runProductCopywriting(product);
+    res.status(record.status === 'success' ? 201 : 502).json(record);
   });
   app.get('/api/generations', async (req, res) => {
     const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 20, 1), 100);
@@ -147,27 +152,32 @@ export function createApp(overrides = {}) {
       res.json({ candidate: cleaned, requiresConfirmation: true, model });
     });
   });
-  app.post('/api/review-summaries', async (req, res) => {
-    const { category, reviews } = validate(() => {
-      const category = cleanText(req.body?.category, 'category', { required: true });
-      if (!Object.hasOwn(categoryFields, category)) throw new Error('category must be shirt, pants, or shoe');
-      // Capped at REVIEW_BATCH_SIZE, not 20: training only ever used groups
-      // of 2-4 (scripts/generate_review_summarization_data.py's
-      // GROUP_SIZES), but manual testing (with max_tokens scaled to input
-      // size, see modelClient.js) found output stays clean through 6. Past
-      // that it degrades gradually — dropped facts, then sentiment
-      // misattribution — not a hard cliff, but not worth exposing past the
-      // verified point in a single call. Use /api/review-summaries/bulk for
-      // larger review sets.
-      if (!Array.isArray(req.body?.reviews) || req.body.reviews.length < 1 || req.body.reviews.length > REVIEW_BATCH_SIZE) throw new Error(`Supply 1–${REVIEW_BATCH_SIZE} reviews. Past that this model starts dropping or misreading points — use bulk summarization instead for more.`);
-      return { category, reviews: req.body.reviews.map(text => cleanText(text, 'review', { required: true, max: 600 })) };
-    });
+  function parseReviewSummaryInput(body) {
+    const category = cleanText(body?.category, 'category', { required: true });
+    if (!Object.hasOwn(categoryFields, category)) throw new Error('category must be shirt, pants, or shoe');
+    // Capped at REVIEW_BATCH_SIZE, not 20: training only ever used groups
+    // of 2-4 (scripts/generate_review_summarization_data.py's
+    // GROUP_SIZES), but manual testing (with max_tokens scaled to input
+    // size, see modelClient.js) found output stays clean through 6. Past
+    // that it degrades gradually — dropped facts, then sentiment
+    // misattribution — not a hard cliff, but not worth exposing past the
+    // verified point in a single call. Use /api/review-summaries/bulk for
+    // larger review sets.
+    if (!Array.isArray(body?.reviews) || body.reviews.length < 1 || body.reviews.length > REVIEW_BATCH_SIZE) throw new Error(`Supply 1–${REVIEW_BATCH_SIZE} reviews. Past that this model starts dropping or misreading points — use bulk summarization instead for more.`);
+    return { category, reviews: body.reviews.map(text => cleanText(text, 'review', { required: true, max: 600 })) };
+  }
+  async function runReviewSummarization(category, reviews) {
     const model = await deps.reviewModelHealth();
     if (model.status !== 'ok') throw Object.assign(new Error('The review-summarization model is unavailable. Start it with npm run dev:up.'), { status: 503, code: 'model_unavailable' });
     const { summary } = await deps.summarizeReviews(category, reviews);
     const doc = { task: 'review_summarization', category, reviews, summary, method: 'generative', model, createdAt: new Date() };
     const saved = await deps.collection().insertOne(doc);
-    res.status(201).json(serialize({ ...doc, _id: saved.insertedId }));
+    return serialize({ ...doc, _id: saved.insertedId });
+  }
+  app.post('/api/review-summaries', async (req, res) => {
+    const { category, reviews } = validate(() => parseReviewSummaryInput(req.body));
+    const record = await runReviewSummarization(category, reviews);
+    res.status(201).json(record);
   });
   // Large review sets (more than REVIEW_BATCH_SIZE) can't go through one
   // model call -- see /api/review-summaries above. This chunks into
@@ -175,13 +185,13 @@ export function createApp(overrides = {}) {
   // re-summarizes the results until one summary is left. Dozens of
   // sequential model calls take minutes, not seconds, so this runs as a
   // background job the client polls rather than one long blocking request.
-  app.post('/api/review-summaries/bulk', async (req, res) => {
-    const { category, reviews } = validate(() => {
-      const category = cleanText(req.body?.category, 'category', { required: true });
-      if (!Object.hasOwn(categoryFields, category)) throw new Error('category must be shirt, pants, or shoe');
-      if (!Array.isArray(req.body?.reviews) || req.body.reviews.length < 1 || req.body.reviews.length > 500) throw new Error('Supply 1–500 reviews');
-      return { category, reviews: req.body.reviews.map(text => cleanText(text, 'review', { required: true, max: 600 })) };
-    });
+  function parseBulkReviewSummaryInput(body) {
+    const category = cleanText(body?.category, 'category', { required: true });
+    if (!Object.hasOwn(categoryFields, category)) throw new Error('category must be shirt, pants, or shoe');
+    if (!Array.isArray(body?.reviews) || body.reviews.length < 1 || body.reviews.length > 500) throw new Error('Supply 1–500 reviews');
+    return { category, reviews: body.reviews.map(text => cleanText(text, 'review', { required: true, max: 600 })) };
+  }
+  async function startBulkReviewSummarization(category, reviews) {
     const model = await deps.reviewModelHealth();
     if (model.status !== 'ok') throw Object.assign(new Error('The review-summarization model is unavailable. Start it with npm run dev:up.'), { status: 503, code: 'model_unavailable' });
     if (bulkJobRunning) throw Object.assign(new Error('A bulk summary is already running. Wait for it to finish before starting another.'), { status: 429 });
@@ -206,6 +216,11 @@ export function createApp(overrides = {}) {
         job.error = error.message;
       })
       .finally(() => { bulkJobRunning = false; });
+    return { jobId, totalBatches };
+  }
+  app.post('/api/review-summaries/bulk', async (req, res) => {
+    const { category, reviews } = validate(() => parseBulkReviewSummaryInput(req.body));
+    const { jobId, totalBatches } = await startBulkReviewSummarization(category, reviews);
     res.status(202).json({ jobId, totalBatches });
   });
   app.get('/api/review-summaries/bulk/:jobId', async (req, res) => {
@@ -232,14 +247,14 @@ export function createApp(overrides = {}) {
     const records = await deps.collection().find({ task: { $in: ['review_summarization', 'preference_prediction'] } }).sort({ _id: -1 }).limit(20).toArray();
     res.json(records.map(serialize));
   });
-  app.post('/api/preferences', async (req, res) => {
-    const events = validate(() => {
-      if (!Array.isArray(req.body?.events) || !req.body.events.length || req.body.events.length > 100) throw new Error('Supply 1–100 product interactions');
-      return req.body.events.map(event => {
-        if (!['view','like','purchase'].includes(event.action)) throw new Error('Action must be view, like, or purchase');
-        return { action: event.action, product: validateProductInput(event.product) };
-      });
+  function parsePreferenceEvents(body) {
+    if (!Array.isArray(body?.events) || !body.events.length || body.events.length > 100) throw new Error('Supply 1–100 product interactions');
+    return body.events.map(event => {
+      if (!['view','like','purchase'].includes(event.action)) throw new Error('Action must be view, like, or purchase');
+      return { action: event.action, product: validateProductInput(event.product) };
     });
+  }
+  async function runPreferencePrediction(events) {
     const totals = {};
     const weights = { view: 1, like: 2, purchase: 3 };
     for (const { action, product } of events) {
@@ -253,10 +268,15 @@ export function createApp(overrides = {}) {
     const preferences = Object.entries(totals).map(([field, values]) => ({ field, values: Object.entries(values).map(([value, score]) => ({ value, score })).sort((a,b) => b.score - a.score || a.value.localeCompare(b.value)) }));
     const doc = { task: 'preference_prediction', method: 'weighted_interactions', events, preferences, createdAt: new Date() };
     const saved = await deps.collection().insertOne(doc);
-    res.status(201).json(serialize({ ...doc, _id: saved.insertedId }));
+    return serialize({ ...doc, _id: saved.insertedId });
+  }
+  app.post('/api/preferences', async (req, res) => {
+    const events = validate(() => parsePreferenceEvents(req.body));
+    const record = await runPreferencePrediction(events);
+    res.status(201).json(record);
   });
-  app.post('/api/recommendations', async (req, res) => {
-    const profile = await recordFor(req.body?.preferencesId || '');
+  async function runRecommendations(preferencesId) {
+    const profile = await recordFor(preferencesId || '');
     if (profile.task !== 'preference_prediction') throw Object.assign(new Error('Select a preference profile'), { status: 400 });
     const products = await deps.collection().find({ task: 'product_copywriting', reviewStatus: 'approved' }).sort({ _id: -1 }).limit(100).toArray();
 
@@ -307,7 +327,7 @@ export function createApp(overrides = {}) {
       explanationMethod = 'recommendation_explanation_lora';
     }
 
-    res.json({
+    return {
       recommendations: recommendations.map(({ productEvidence, ...item }) => ({
         ...item,
         explanationMethod,
@@ -315,7 +335,39 @@ export function createApp(overrides = {}) {
       method: 'weighted_fact_matching',
       explanationMethod,
       catalogCount: products.length,
-    });
+    };
+  }
+  app.post('/api/recommendations', async (req, res) => {
+    res.json(await runRecommendations(req.body?.preferencesId));
+  });
+  // Single dispatch point across every task module -- useful for the demo
+  // and for anything that wants to call a task by name instead of knowing
+  // which REST route it lives behind. Each entry re-runs the exact same
+  // parse+run functions the dedicated routes above use, so there's one
+  // implementation of each task's behavior, not two. Bulk review
+  // summarization starts its background job and returns the jobId, the
+  // same as its own route -- it doesn't block for the result.
+  const taskRegistry = {
+    product_copywriting: payload => runProductCopywriting(validate(() => validateProductInput(payload))),
+    review_summarization: payload => {
+      const { category, reviews } = validate(() => parseReviewSummaryInput(payload));
+      return runReviewSummarization(category, reviews);
+    },
+    review_summarization_bulk: payload => {
+      const { category, reviews } = validate(() => parseBulkReviewSummaryInput(payload));
+      return startBulkReviewSummarization(category, reviews);
+    },
+    preference_prediction: payload => {
+      const events = validate(() => parsePreferenceEvents(payload));
+      return runPreferencePrediction(events);
+    },
+    recommendations: payload => runRecommendations(payload?.preferencesId),
+  };
+  app.get('/api/route', (_req, res) => res.json({ tasks: SUPPORTED_TASKS }));
+  app.post('/api/route', async (req, res) => {
+    const { task, payload } = req.body || {};
+    const result = await routeTask(taskRegistry, task, payload || {});
+    res.json({ task, result });
   });
   app.use('/api', (_req, res) => res.status(404).json({ error: 'API endpoint not found' }));
   app.use((error, _req, res, _next) => {
