@@ -199,6 +199,13 @@ export async function summarizeReviews(category, reviews) {
         // counting reviews alone badly underestimates the room needed and
         // cuts the output off mid-sentence. ~2 output tokens per input word,
         // generous headroom, capped to avoid runaway generation.
+        // Tried repeat_penalty:1.3 to suppress an observed repeated-clause
+        // bug in the v4-concise retrain candidate -- tested directly against
+        // that checkpoint before deploying anything, and 1.3 was far too
+        // strong: it broke the model into incoherent, hallucinated rambling
+        // (confirmed via .run/verbosity_check.py, not a guess). Reverted.
+        // If repetition penalty is revisited, start much lower (~1.05-1.1)
+        // and re-test the same way before this ever touches serving code.
         model: process.env.REVIEW_MODEL_NAME || 'promoterx-review-summarization', temperature: 0, max_tokens: Math.min(450, 100 + reviews.join(' ').split(/\s+/).filter(Boolean).length * 2),
         messages: [{ role: 'system', content: REVIEW_SUMMARY_SYSTEM_PROMPT }, { role: 'user', content: JSON.stringify({ category, reviews }) }],
       }),
