@@ -30,3 +30,19 @@ export const getActivity = () => request('/api/activity');
 export const getModelPerformance = () => request('/api/model-performance');
 export const login = password => send('/api/login', { password });
 export const logout = () => send('/api/logout', {});
+
+// Shop: separate, per-user customer accounts -- distinct from the single
+// shared admin password above.
+export const getAccount = () => request('/api/account/me');
+export const registerAccount = (email, password, name) => send('/api/account/register', { email, password, name });
+export const loginAccount = (email, password) => send('/api/account/login', { email, password });
+export const logoutAccount = () => send('/api/account/logout', {});
+export const getProduct = id => request(`/api/products/${id}`);
+export const viewProduct = id => send(`/api/products/${id}/view`, {});
+export const getProductReviews = id => request(`/api/products/${id}/reviews`);
+export const submitProductReview = (id, rating, text) => send(`/api/products/${id}/reviews`, { rating, text });
+export const getCart = () => request('/api/cart');
+export const setCartItem = (productId, quantity) => send('/api/cart/items', { productId, quantity });
+export const checkout = () => send('/api/orders', {});
+export const getOrders = () => request('/api/orders');
+export const getAccountRecommendations = () => request('/api/account/recommendations');
