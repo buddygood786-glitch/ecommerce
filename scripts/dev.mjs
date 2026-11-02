@@ -24,8 +24,19 @@ function owned(info) {
     return execFileSync('ps', ['-p', String(info.pid), '-o', 'command='], { encoding: 'utf8' }).includes(info.marker);
   } catch { return false; }
 }
-async function json(url) { try { const response = await fetch(url, { signal: AbortSignal.timeout(1500) }); return response.ok ? await response.json() : null; } catch { return null; } }
+async function json(url, headers) { try { const response = await fetch(url, { headers, signal: AbortSignal.timeout(1500) }); return response.ok ? await response.json() : null; } catch { return null; } }
 async function alive(url) { try { return (await fetch(url, { signal: AbortSignal.timeout(1500) })).ok; } catch { return false; } }
+// /api/health requires the session cookie whenever APP_PASSWORD is set (the
+// frontend relies on an unauthenticated health check failing with 401 to
+// know it's logged out), so this script must log in first to poll it itself.
+async function authHeaders() {
+  if (!env.APP_PASSWORD) return undefined;
+  try {
+    const response = await fetch(`${apiURL}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: env.APP_PASSWORD }), signal: AbortSignal.timeout(1500) });
+    const cookie = response.headers.get('set-cookie');
+    return cookie ? { cookie: cookie.split(';')[0] } : undefined;
+  } catch { return undefined; }
+}
 function start(name, command, args, cwd, marker) {
   if (state[name] && owned(state[name])) return;
   const fd = openSync(resolve(run, `${name}.log`), 'a');
@@ -96,10 +107,14 @@ async function up() {
     console.log(`Review-summarization model not found at ${reviewModelFile} — skipping. That feature will report unavailable until it's trained and converted.`);
   }
   const backend = resolve(root,'apps/backend/src/server.js');
-  const existingAPI = await json(`${apiURL}/api/health`);
+  let headers = await authHeaders();
+  const existingAPI = await json(`${apiURL}/api/health`, headers);
   if (existingAPI && existingAPI.service !== 'promoterx') throw new Error('Another API uses the configured port. Change PORT first.');
   if (!existingAPI) start('backend',process.execPath,[backend],resolve(root,'apps/backend'),backend);
-  await waitReady('backend', async () => (await json(`${apiURL}/api/health`))?.ready);
+  await waitReady('backend', async () => {
+    if (!headers) headers = await authHeaders();
+    return (await json(`${apiURL}/api/health`, headers))?.ready;
+  });
   const frontend = resolve(root,'apps/frontend/node_modules/vite/bin/vite.js');
   if (!state.frontend || !owned(state.frontend)) {
     if (await alive('http://127.0.0.1:5173')) throw new Error('Port 5173 is already used by another frontend.');
