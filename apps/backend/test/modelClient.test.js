@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   generateRecommendationExplanations,
+  generatePhotoRecommendation,
   generateWithModel,
   modelHealth,
   summarizeReviews,
@@ -25,6 +26,17 @@ test('does not retry offline model or timeout', async t => {
   let calls = 0;
   t.mock.method(globalThis,'fetch',async () => { calls++; throw new DOMException('timeout','TimeoutError'); });
   await assert.rejects(generateWithModel(product),/timed out/); assert.equal(calls,1);
+});
+test('photo recommendation returns title, description and recommendedFor', async t => {
+  t.mock.method(globalThis,'fetch',async () => response('{"title":"White Sneaker","description":"A white leather sneaker.","recommendedFor":"Casual everyday wear."}'));
+  const result = await generatePhotoRecommendation({...product,image:'data:image/png;base64,iVBORw0KGgo='});
+  assert.deepEqual(result.output,{title:'White Sneaker',description:'A white leather sneaker.',recommendedFor:'Casual everyday wear.'});
+});
+test('photo recommendation retries once on a malformed response', async t => {
+  let calls = 0;
+  t.mock.method(globalThis,'fetch',async () => response(++calls === 1 ? 'not json' : '{"title":"White Sneaker","description":"A white leather sneaker.","recommendedFor":"Casual everyday wear."}'));
+  const result = await generatePhotoRecommendation({...product,image:'data:image/png;base64,iVBORw0KGgo='});
+  assert.equal(result.attempts.length,2); assert.equal(result.output.title,'White Sneaker');
 });
 test('detects model identity mismatch', async t => {
   t.mock.method(globalThis,'fetch',async url => new Response(JSON.stringify(url.endsWith('/health') ? {status:'ok'} : {data:[{id:'different-model'}]})));

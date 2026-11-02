@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseModelOutput, validateGrounding, validateProductInput, validateImage } from '../src/validation.js';
+import { parseModelOutput, validateGrounding, validateProductInput, validateImage, validatePhotoRecommendation } from '../src/validation.js';
 const input = overrides => ({ category:'shirt',subcategory:'formal shirt',audience:'men',attributes:{color:'blue',material:'cotton'}, ...overrides });
 const product = validateProductInput(input());
 test('cleans facts, ignores unknown and wrong-category fields', () => {
@@ -65,6 +65,20 @@ test('rejects contradictory audiences while allowing matching possessives', () =
   const women = validateProductInput(input({audience:'women'}));
   for (const title of ['Blue Shirt for Men',"Blue Men's Shirt",'Blue Unisex Shirt']) assert.throws(() => validateGrounding(women,{title,description:'A blue cotton shirt.'}),/contradicts.*audience/);
   assert.doesNotThrow(() => validateGrounding(women,{title:"Blue Women's Shirt",description:'A blue cotton shirt.'}));
+});
+test('photo_recommendation mode skips subcategory and color like photo mode, but still requires an image', () => {
+  const value = validateProductInput(input({inputMode:'photo_recommendation',subcategory:'',attributes:{},image:'data:image/png;base64,iVBORw0KGgo='}));
+  assert.equal(value.subcategory,null); assert.equal(value.image,'data:image/png;base64,iVBORw0KGgo=');
+  assert.throws(() => validateProductInput(input({inputMode:'photo_recommendation',subcategory:'',attributes:{}})));
+});
+test('validatePhotoRecommendation accepts exactly title, description and recommendedFor', () => {
+  const value = validatePhotoRecommendation({title:'White Sneaker',description:'A white leather sneaker.',recommendedFor:'Casual everyday wear.'});
+  assert.deepEqual(value,{title:'White Sneaker',description:'A white leather sneaker.',recommendedFor:'Casual everyday wear.'});
+});
+test('validatePhotoRecommendation rejects missing fields and extra properties', () => {
+  assert.throws(() => validatePhotoRecommendation({title:'White Sneaker',description:'A white leather sneaker.'}));
+  assert.throws(() => validatePhotoRecommendation({title:'White Sneaker',description:'A white leather sneaker.',recommendedFor:'Casual wear.',price:10}));
+  assert.throws(() => validatePhotoRecommendation(null));
 });
 test('requires source-text evidence for material candidates, including mixed image requests', async () => {
   const { retainSupportedExtractionFacts } = await import('../src/validation.js');

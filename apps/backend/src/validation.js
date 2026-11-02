@@ -19,12 +19,13 @@ export function cleanText(value, field, { required = false, max = 120 } = {}) {
 export function validateProductInput(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('A JSON product object is required');
   const inputMode = body.inputMode ?? 'guided';
-  if (!['guided', 'description', 'image', 'photo'].includes(inputMode)) throw new Error('Invalid input mode');
+  if (!['guided', 'description', 'image', 'photo', 'photo_recommendation'].includes(inputMode)) throw new Error('Invalid input mode');
+  const isPhotoMode = inputMode === 'photo' || inputMode === 'photo_recommendation';
   const category = cleanText(body.category, 'category', { required: true });
   if (!Object.hasOwn(categoryFields, category)) throw new Error('category must be shirt, pants, or shoe');
   const audience = cleanText(body.audience, 'audience', { required: true });
   if (!['men', 'women', 'unisex'].includes(audience)) throw new Error('audience must be men, women, or unisex');
-  const subcategory = cleanText(body.subcategory, 'subcategory', { required: inputMode !== 'photo' });
+  const subcategory = cleanText(body.subcategory, 'subcategory', { required: !isPhotoMode });
   if (!body.attributes || typeof body.attributes !== 'object' || Array.isArray(body.attributes)) throw new Error('attributes must be an object');
   const attributes = {};
   for (const key of [...commonKeys, ...categoryFields[category]]) {
@@ -33,12 +34,12 @@ export function validateProductInput(body) {
       if (value != null && !Array.isArray(value)) throw new Error(`${key} must be a list`);
       if (value?.length > 12) throw new Error(`${key} supports at most 12 items`);
       attributes[key] = (value || []).map(item => cleanText(item, key, { required: true }));
-    } else attributes[key] = cleanText(value, key, { required: key === 'color' && inputMode !== 'photo' });
+    } else attributes[key] = cleanText(value, key, { required: key === 'color' && !isPhotoMode });
   }
   const specification = cleanText(body.specification, 'specification', { max: 1200, required: inputMode === 'description' });
-  // Photo mode skips attribute confirmation: the model writes directly from the image and the
+  // Photo modes skip attribute confirmation: the model writes directly from the image and the
   // result is unverified against any fact baseline, unlike every other input mode.
-  const image = inputMode === 'photo' ? validateImage(body.image) : undefined;
+  const image = isPhotoMode ? validateImage(body.image) : undefined;
   // Extraction is only a suggestion: confirmed attributes are the source of truth.
   return { inputMode, specification, category, subcategory, audience, attributes, ...(image ? { image } : {}) };
 }
@@ -56,6 +57,15 @@ export function validateCopy(value) {
   };
 }
 export const parseModelOutput = raw => validateCopy(parseJSON(raw));
+export function validatePhotoRecommendation(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Photo recommendation must be a JSON object');
+  if (Object.keys(value).some(key => !['title', 'description', 'recommendedFor'].includes(key))) throw new Error('Photo recommendation supports only title, description, and recommendedFor');
+  return {
+    title: cleanText(value.title, 'title', { required: true, max: 180 }),
+    description: cleanText(value.description, 'description', { required: true, max: 1200 }),
+    recommendedFor: cleanText(value.recommendedFor, 'recommendedFor', { required: true, max: 500 }),
+  };
+}
 const normalize = text => text.toLowerCase().replace(/[’']/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const tokens = text => normalize(text).split(/\s+/).filter(Boolean);
 const grammaticalWords = new Set('a an the and with in of for from to is are has have this these featuring features feature comes made its it includes include designed by product pair color coloured colored material fabric fit pattern closure sleeve sleeves collar rise length waistband pockets upper sole toe heel use case'.split(' '));

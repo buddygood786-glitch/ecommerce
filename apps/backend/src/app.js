@@ -6,8 +6,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { generationsCollection, usersCollection, cartsCollection, ordersCollection, productReviewsCollection, productReviewSummariesCollection, userEventsCollection, pingDatabase } from './db.js';
-import { generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, countReviewBatches, REVIEW_BATCH_SIZE, BulkSummaryCancelled, recommendationExplanationEnabled, generateRecommendationExplanations } from './modelClient.js';
-import { cleanText, validateGrounding, validateCopy, validateProductInput, validateImage, categoryFields, retainSupportedExtractionFacts } from './validation.js';
+import { generateWithModel, generateFromImage, generatePhotoRecommendation, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, countReviewBatches, REVIEW_BATCH_SIZE, BulkSummaryCancelled, recommendationExplanationEnabled, generateRecommendationExplanations } from './modelClient.js';
+import { cleanText, validateGrounding, validateCopy, validatePhotoRecommendation, validateProductInput, validateImage, categoryFields, retainSupportedExtractionFacts } from './validation.js';
 import { installAuth } from './auth.js';
 import { hashPassword, verifyPassword, setUserSessionCookie, clearUserSessionCookie, currentUserId } from './userAccounts.js';
 import { SUPPORTED_TASKS, routeTask } from './router.js';
@@ -41,7 +41,7 @@ const performanceManifest = [
 ];
 
 export function createApp(overrides = {}) {
-  const deps = { collection: generationsCollection, usersCollection, cartsCollection, ordersCollection, productReviewsCollection, productReviewSummariesCollection, userEventsCollection, pingDatabase, generateWithModel, generateFromImage, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, recommendationExplanationEnabled, generateRecommendationExplanations, ...overrides };
+  const deps = { collection: generationsCollection, usersCollection, cartsCollection, ordersCollection, productReviewsCollection, productReviewSummariesCollection, userEventsCollection, pingDatabase, generateWithModel, generateFromImage, generatePhotoRecommendation, modelHealth, reviewModelHealth, extractProduct, summarizeReviews, summarizeManyReviews, recommendationExplanationEnabled, generateRecommendationExplanations, ...overrides };
   const app = express();
   const allowed = new Set([process.env.FRONTEND_ORIGIN || 'http://localhost:5173', 'http://127.0.0.1:5173']);
   // Local application: reject cross-origin mutations even when the browser sends a simple request.
@@ -138,17 +138,22 @@ export function createApp(overrides = {}) {
     res.json({ user: user ? serializeUser(user) : null });
   });
   async function runProductCopywriting(product) {
-    const isPhoto = product.inputMode === 'photo';
+    const isPhotoRecommendation = product.inputMode === 'photo_recommendation';
+    const isPhoto = product.inputMode === 'photo' || isPhotoRecommendation;
     return infer(async model => {
       const started = performance.now();
       let generated, failure;
-      try { generated = await (isPhoto ? deps.generateFromImage(product) : deps.generateWithModel(product)); } catch (error) { failure = error; }
+      try {
+        generated = isPhotoRecommendation
+          ? await deps.generatePhotoRecommendation(product)
+          : await (isPhoto ? deps.generateFromImage(product) : deps.generateWithModel(product));
+      } catch (error) { failure = error; }
       // Photo-mode output is unverified against any confirmed fact baseline; never persist the raw image.
       const { image, ...productForRecord } = product;
       const doc = {
         requestId: randomUUID(), task: 'product_copywriting', ...productForRecord,
         method: isPhoto ? 'vision_direct' : 'grounded',
-        promptVersion: isPhoto ? 'product-photo-v1' : 'product-copy-v2', rawOutput: generated?.rawOutput || failure?.attempts?.at(-1)?.rawOutput || null,
+        promptVersion: isPhotoRecommendation ? 'product-photo-recommendation-v1' : isPhoto ? 'product-photo-v1' : 'product-copy-v2', rawOutput: generated?.rawOutput || failure?.attempts?.at(-1)?.rawOutput || null,
         output: generated?.output || null, attempts: generated?.attempts || failure?.attempts || [],
         draft: generated?.output || null, approvedOutput: null, reviewStatus: generated ? 'draft' : 'unavailable', revision: 0,
         status: generated ? 'success' : (failure.code || 'invalid_output'), error: failure?.message || null,
@@ -302,7 +307,9 @@ export function createApp(overrides = {}) {
     const action = req.body.action;
     if (!['save','approve'].includes(action)) throw Object.assign(new Error('action must be save or approve'), { status: 400 });
     // Photo-mode drafts have no confirmed attributes to check facts against; only structural checks apply.
-    const draft = validate(() => record.inputMode === 'photo' ? validateCopy(req.body.output) : validateGrounding(record, req.body.output));
+    const draft = validate(() => record.inputMode === 'photo_recommendation'
+      ? validatePhotoRecommendation(req.body.output)
+      : record.inputMode === 'photo' ? validateCopy(req.body.output) : validateGrounding(record, req.body.output));
     const changes = { draft, reviewStatus: action === 'approve' ? 'approved' : 'draft', approvedOutput: action === 'approve' ? draft : null, approvedAt: action === 'approve' ? new Date() : null, updatedAt: new Date() };
     const updated = await deps.collection().findOneAndUpdate({ _id: record._id, revision }, { $set: changes, $inc: { revision: 1 } }, { returnDocument: 'after' });
     if (!updated) throw Object.assign(new Error('This draft changed elsewhere. Reopen it before saving.'), { status: 409 });
