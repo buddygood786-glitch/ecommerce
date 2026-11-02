@@ -1,0 +1,10 @@
+{
+  "adapter": "models/adapters/product_copywriting/checkpoint-675",
+  "data": "data/product_copywriting/validation.jsonl",
+  "records": 90,
+  "format_valid_rate": 1.0,
+  "grounded_rate": 1.0,
+  "average_attribute_coverage": 1.0,
+  "average_title_token_f1": 1.0,
+  "average_description_token_f1": 0.9953375272994796
+}

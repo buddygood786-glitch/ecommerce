@@ -1,0 +1,21 @@
+{
+  "name": "promoterx",
+  "private": true,
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "dev:up": "node scripts/dev.mjs up",
+    "dev:down": "node scripts/dev.mjs down",
+    "dev:status": "node scripts/dev.mjs status",
+    "test": "npm --prefix apps/backend test && python3 -m unittest discover -s tests -p test_adapter_registry.py",
+    "test:integration": "node --test tests/api.integration.mjs",
+    "test:live": "node scripts/verify-live.mjs",
+    "build": "npm --prefix apps/frontend run build",
+    "test:browser": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.63.0"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "task": "product_copywriting",
+  "display_name": "Product title and copywriting",
+  "status": "planned",
+  "weights_path": null,
+  "output_contract": "Product title or grounded catalog copy using only supplied or verified attributes",
+  "lora": {"rank": 16, "alpha": 32, "dropout": 0.05, "bias": "none", "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"]}
+}

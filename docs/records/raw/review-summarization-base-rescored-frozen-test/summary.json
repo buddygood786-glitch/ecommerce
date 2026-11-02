@@ -1,0 +1,9 @@
+{
+  "adapter": "base",
+  "data": "docs/records/raw/2026-08-28-review-summarization-phase1-200/frozen-test-200.jsonl",
+  "records": 200,
+  "average_rouge_l": 0.4313698312707485,
+  "grounded_rate": 0.93,
+  "off_category_count": 0,
+  "invented_inference_word_count": 14
+}

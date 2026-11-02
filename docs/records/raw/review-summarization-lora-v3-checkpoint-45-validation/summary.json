@@ -1,0 +1,9 @@
+{
+  "adapter": "models/adapters/review_summarization/checkpoint-45",
+  "data": "data/review_summarization/validation.jsonl",
+  "records": 30,
+  "average_rouge_l": 0.8832905502680247,
+  "grounded_rate": 1.0,
+  "off_category_count": 0,
+  "invented_inference_word_count": 0
+}

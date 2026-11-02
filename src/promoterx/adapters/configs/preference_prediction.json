@@ -1,0 +1,8 @@
+{
+  "task": "preference_prediction",
+  "display_name": "Purchase preference prediction",
+  "status": "planned",
+  "weights_path": null,
+  "output_contract": "Calibrated preference prediction from supplied user and product evidence",
+  "lora": {"rank": 16, "alpha": 32, "dropout": 0.05, "bias": "none", "target_modules": ["q_proj", "k_proj", "v_proj", "o_proj"]}
+}

@@ -1,0 +1,23 @@
+﻿ Do not add any explanation.
+
+{
+  "product_type": "T-shirt",
+  "visible_text": "T-shirt",
+  "primary_color": "white",
+  "secondary_colors": "black",
+  "material": "cotton",
+  "category": "Clothing",
+  "attributes": {
+    "color": "white",
+    "size": "M"
+  }
+}
+
+```json
+{
+  "product_type": "T-shirt",
+  "visible_text": "T-shirt",
+  "primary_color": "white",
+  "secondary_colors": "black",
+  "material": "cotton",
+  "category
